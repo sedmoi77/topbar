@@ -1,55 +1,29 @@
-use std::{ffi::c_void, mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
+use std::{cell::{Cell, RefCell}, ffi::c_void, mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
-    Devices::Display::*, Foundation::*, Graphics::{Dwm::*, Gdi::*},
+    Devices::Display::*, Foundation::*, Graphics::Gdi::*,
     System::{Com::*, LibraryLoader::GetModuleHandleW},
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
-use crate::{draw_svg_icon, font, media, open, px, send, text, wide};
+use crate::{backdrop, draw_svg_icon, font, glass, media, open, px, send, text, wide};
+
+thread_local! {
+    static BACKDROP: RefCell<Vec<u32>> = RefCell::new(Vec::new());
+    static GLASS: RefCell<Vec<u32>> = RefCell::new(Vec::new()); // готовое стекло
+    static LIVE: Cell<bool> = Cell::new(false);
+}
 
 static mut WINDOW: HWND = null_mut();
 static mut VOLUME: f32 = 0.0;
 static mut BRIGHT: f32 = -1.0; // -1: монитор не поддерживает
 static mut DRAG: u8 = 0;
-static mut ACRYLIC: bool = false;
 
 const PANEL_WIDTH: i32 = 456;
 const PANEL_HEIGHT: i32 = 632;
 
-#[repr(C)]
-struct DwmMargins {
-    left: i32,
-    right: i32,
-    top: i32,
-    bottom: i32,
-}
-
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(hwnd: HWND, attribute: u32, value: *const c_void, size: u32) -> i32;
-    fn DwmExtendFrameIntoClientArea(hwnd: HWND, margins: *const DwmMargins) -> i32;
-}
-
-// Native Windows 11 system backdrop: transient-window acrylic.
-// DWM renders the blurred desktop behind this non-layered popup.
-unsafe fn enable_acrylic(hwnd: HWND) -> bool {
-    let dark: i32 = 1;
-    let backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
-    let corner: i32 = 2;   // DWMWCP_ROUND
-
-    let dark_ok = DwmSetWindowAttribute(
-        hwnd, 20, &dark as *const _ as *const _, std::mem::size_of::<i32>() as u32
-    ) == 0;
-    let backdrop_ok = DwmSetWindowAttribute(
-        hwnd, 38, &backdrop as *const _ as *const _, std::mem::size_of::<i32>() as u32
-    ) == 0;
-    let _ = DwmSetWindowAttribute(
-        hwnd, 33, &corner as *const _ as *const _, std::mem::size_of::<i32>() as u32
-    );
-
-    let margins = DwmMargins { left: 0, right: 0, top: 0, bottom: 0 };
-    let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-    dark_ok && backdrop_ok
 }
 
 // Метод COM-объекта по номеру в таблице
@@ -110,30 +84,39 @@ unsafe fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: px(x), top: px(y), right: px(x + w), bottom: px(y + h) }
 }
 
-unsafe fn round(dc: HDC, r: RECT, radius: i32, color: u32) {
-    let brush = CreateSolidBrush(color);
-    let old_brush = SelectObject(dc, brush);
-    let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, px(radius * 2), px(radius * 2));
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-    DeleteObject(brush);
+// Холст панели: пиксели DIB, на которых рисуются стеклянные плашки.
+struct Canvas {
+    bits: *mut u32,
+    w: usize,
+    h: usize,
 }
 
-unsafe fn outline(dc: HDC, r: RECT, radius: i32, color: u32) {
-    let pen = CreatePen(PS_SOLID, px(1).max(1), color);
-    let old_pen = SelectObject(dc, pen);
-    let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, px(radius * 2), px(radius * 2));
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
-    DeleteObject(pen);
+impl Canvas {
+    unsafe fn plate(&self, r: RECT, radius: i32, color: u32, alpha: f32) {
+        GdiFlush(); // дождаться GDI перед прямой записью в пиксели
+        let buf = std::slice::from_raw_parts_mut(self.bits, self.w * self.h);
+        glass::plate(buf, self.w, self.h, (r.left, r.top, r.right - r.left, r.bottom - r.top), px(radius) as f32, color, alpha);
+    }
 }
 
-unsafe fn glass_card(dc: HDC, r: RECT, radius: i32) {
-    // Solid Tahoe-inspired surface: no acrylic, blur, or translucent glass.
-    round(dc, r, radius, 0x002B303A);
-    outline(dc, r, radius, 0x00434A56);
+// Пересчитывает стекло, если фон изменился. Возвращает true при изменении.
+unsafe fn refresh(hwnd: HWND) -> bool {
+    let Some((bg, w, h)) = backdrop::capture(hwnd, LIVE.with(|l| l.get())) else { return false; };
+    if BACKDROP.with(|c| *c.borrow() == bg) { return false; }
+    let style = glass::Style {
+        radius: px(8) as f32,
+        blur: px(14).max(1) as usize,
+        bezel: px(22) as f32,
+        refraction: px(26) as f32,
+        tint: 0x141922,
+        tint_alpha: 0.38,
+    };
+    let mut pixels = vec![0u32; w * h];
+    let mut mask = vec![0u8; w * h];
+    glass::surface(&bg, w, h, (0, 0, w, h), style, &mut pixels, &mut mask);
+    GLASS.with(|c| *c.borrow_mut() = pixels);
+    BACKDROP.with(|c| *c.borrow_mut() = bg);
+    true
 }
 
 unsafe fn label(dc: HDC, s: &str, f: HFONT, r: RECT, color: u32, flags: u32) {
@@ -144,6 +127,7 @@ unsafe fn label(dc: HDC, s: &str, f: HFONT, r: RECT, color: u32, flags: u32) {
 
 unsafe fn draw_tile(
     dc: HDC,
+    canvas: &Canvas,
     x: i32,
     y: i32,
     icon: &'static str,
@@ -152,9 +136,8 @@ unsafe fn draw_tile(
     bold: HFONT,
     small: HFONT,
 ) {
-    glass_card(dc, rect(x, y, 194, 70), 14);
-    round(dc, rect(x + 13, y + 15, 40, 40), 12, 0x0039404C);
-    outline(dc, rect(x + 13, y + 15, 40, 40), 12, 0x004B5563);
+    canvas.plate(rect(x, y, 194, 70), 18, 0xFFFFFF, 0.10);
+    canvas.plate(rect(x + 13, y + 15, 40, 40), 20, 0xFFFFFF, 0.14);
     draw_svg_icon(dc, icon, px(x + 13), px(y + 15), px(40));
     label(dc, name, bold, rect(x + 64, y + 12, 118, 24), 0x00F5F6F8, DT_LEFT);
     label(dc, sub, small, rect(x + 64, y + 37, 120, 20), 0x00AEB6C2, DT_LEFT);
@@ -162,6 +145,7 @@ unsafe fn draw_tile(
 
 unsafe fn draw_slider(
     dc: HDC,
+    canvas: &Canvas,
     y: i32,
     icon: &'static str,
     name: &str,
@@ -169,7 +153,7 @@ unsafe fn draw_slider(
     bold: HFONT,
     small: HFONT,
 ) {
-    glass_card(dc, rect(16, y, 400, 82), 15);
+    canvas.plate(rect(16, y, 424, 82), 20, 0xFFFFFF, 0.10);
     draw_svg_icon(dc, icon, px(29), px(y + 8), px(26));
     label(dc, name, bold, rect(66, y + 7, 220, 26), 0x00FFFFFF, DT_LEFT);
 
@@ -178,46 +162,61 @@ unsafe fn draw_slider(
     } else {
         format!("{:.0}%", value * 100.0)
     };
-    label(dc, &value_text, small, rect(340, y + 8, 62, 24), 0x00D0CCC5, DT_RIGHT);
+    label(dc, &value_text, small, rect(340, y + 8, 82, 24), 0x00D0CCC5, DT_RIGHT);
 
-    round(dc, rect(28, y + 48, 374, 13), 7, 0x00464D59);
+    canvas.plate(rect(28, y + 48, 374, 13), 7, 0x000000, 0.28);
     if value >= 0.0 {
         let filled = (374.0 * value.clamp(0.0, 1.0)) as i32;
         if filled > 0 {
-            round(dc, rect(28, y + 48, filled, 13), 7, 0x00D8DEE8);
+            canvas.plate(rect(28, y + 48, filled, 13), 7, 0xFFFFFF, 0.88);
         }
     }
 }
 
 unsafe fn paint(hwnd: HWND) {
+    if GLASS.with(|c| c.borrow().is_empty()) { refresh(hwnd); }
     let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(hwnd, &mut ps);
+    let screen = BeginPaint(hwnd, &mut ps);
     let mut all: RECT = zeroed();
     GetClientRect(hwnd, &mut all);
-
-    round(dc, all, 0, 0x001C2028);
+    let (w, h) = (all.right, all.bottom);
+    let dc = CreateCompatibleDC(screen);
+    let Some((bmp, bits)) = backdrop::dib(screen, w, h) else {
+        DeleteDC(dc);
+        EndPaint(hwnd, &ps);
+        return;
+    };
+    let old_bmp = SelectObject(dc, bmp);
+    let canvas = Canvas { bits, w: w as usize, h: h as usize };
+    GLASS.with(|c| {
+        let c = c.borrow();
+        if c.len() == canvas.w * canvas.h {
+            std::ptr::copy_nonoverlapping(c.as_ptr(), bits, c.len());
+        }
+    });
 
     SetBkMode(dc, TRANSPARENT as i32);
     let title = font("Segoe UI Variable Display", 22, 600);
     let bold = font("Segoe UI Variable", 15, 600);
     let small = font("Segoe UI Variable", 13, 400);
+    let old_font = SelectObject(dc, title);
 
     label(dc, "Пункт управления", title, rect(20, 12, 270, 30), 0x00FFFFFF, DT_LEFT);
     label(dc, "Быстрые настройки", small, rect(21, 39, 260, 20), 0x00D0CCC5, DT_LEFT);
 
     // Сетка быстрых действий: две колонки, три ряда.
-    draw_tile(dc, 16, 64,  "wifi", "Wi-Fi", "Доступные сети", bold, small);
-    draw_tile(dc, 222, 64, "bluetooth", "Bluetooth", "Устройства", bold, small);
-    draw_tile(dc, 16, 146, "share", "Обмен", "С устройствами", bold, small);
-    draw_tile(dc, 222, 146, "moon-stars", "Не беспокоить", "Уведомления", bold, small);
-    draw_tile(dc, 16, 228, "grid", "Обзор окон", "Рабочие столы", bold, small);
-    draw_tile(dc, 222, 228, "display", "Проекция", "Подключить экран", bold, small);
+    draw_tile(dc, &canvas, 16, 64,  "wifi", "Wi-Fi", "Доступные сети", bold, small);
+    draw_tile(dc, &canvas, 222, 64, "bluetooth", "Bluetooth", "Устройства", bold, small);
+    draw_tile(dc, &canvas, 16, 146, "share", "Обмен", "С устройствами", bold, small);
+    draw_tile(dc, &canvas, 222, 146, "moon-stars", "Не беспокоить", "Уведомления", bold, small);
+    draw_tile(dc, &canvas, 16, 228, "grid", "Обзор окон", "Рабочие столы", bold, small);
+    draw_tile(dc, &canvas, 222, 228, "display", "Проекция", "Подключить экран", bold, small);
 
-    draw_slider(dc, 310, "brightness", "Яркость", BRIGHT, bold, small);
-    draw_slider(dc, 404, "volume", "Звук", VOLUME, bold, small);
+    draw_slider(dc, &canvas, 310, "brightness", "Яркость", BRIGHT, bold, small);
+    draw_slider(dc, &canvas, 404, "volume", "Звук", VOLUME, bold, small);
 
     let media_state = media::snapshot();
-    glass_card(dc, rect(16, 498, 424, 118), 18);
+    canvas.plate(rect(16, 498, 424, 118), 22, 0xFFFFFF, 0.10);
     label(dc, "Сейчас играет", bold, rect(30, 508, 180, 23), 0x00FFFFFF, DT_LEFT);
 
     let track = if media_state.title.is_empty() {
@@ -235,14 +234,18 @@ unsafe fn paint(hwnd: HWND) {
     label(dc, &artist, small, rect(30, 562, 240, 22), 0x00AEB6C2, DT_LEFT | DT_END_ELLIPSIS);
 
     for (x, icon) in [(282, "previous"), (336, if media_state.playing { "pause" } else { "play" }), (390, "next")] {
-        round(dc, rect(x, 544, 42, 42), 14, 0x004B5662);
-        outline(dc, rect(x, 544, 42, 42), 14, 0x008A9AAA);
+        canvas.plate(rect(x, 544, 42, 42), 21, 0xFFFFFF, 0.18);
         draw_svg_icon(dc, icon, px(x + 9), px(553), px(24));
     }
 
+    BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, old_font);
+    SelectObject(dc, old_bmp);
     for f in [title, bold, small] {
         DeleteObject(f);
     }
+    DeleteObject(bmp);
+    DeleteDC(dc);
     EndPaint(hwnd, &ps);
 }
 
@@ -291,6 +294,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     let (x, y) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
     match msg {
         WM_PAINT => paint(hwnd),
+        WM_TIMER if w == 2 => if refresh(hwnd) { InvalidateRect(hwnd, null(), 0); },
         WM_TIMER => { InvalidateRect(hwnd, null(), 0); }
         WM_ERASEBKGND => { return 1; },
         WM_LBUTTONDOWN => click(hwnd, x, y),
@@ -304,7 +308,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_KEYDOWN if w == VK_ESCAPE as usize => { DestroyWindow(hwnd); }
         WM_DESTROY => {
             WINDOW = null_mut();
-            ACRYLIC = false;
+            BACKDROP.with(|c| c.borrow_mut().clear());
+            GLASS.with(|c| c.borrow_mut().clear());
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
@@ -333,12 +338,14 @@ pub unsafe fn toggle() {
         null_mut(), null_mut(), instance, null(),
     );
 
-    ACRYLIC = false;
-    media::start();
+    let corner: i32 = 2; // DWMWCP_ROUND
+    DwmSetWindowAttribute(WINDOW, 33, &corner as *const _ as *const c_void, 4);
+    LIVE.with(|l| l.set(backdrop::exclude(WINDOW)));
 
     VOLUME = volume(None);
     BRIGHT = brightness(None);
     SetTimer(WINDOW, 1, 1000, None);
+    SetTimer(WINDOW, 2, 100, None);
     ShowWindow(WINDOW, SW_SHOW);
     SetForegroundWindow(WINDOW);
     InvalidateRect(WINDOW, null(), 1);

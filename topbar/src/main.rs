@@ -1,12 +1,17 @@
 #![windows_subsystem = "windows"]
 
+mod backdrop;
 mod control;
+mod glass;
 mod media;
 use std::{cell::RefCell, collections::HashMap, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 
 thread_local! {
     static SVG_CACHE: RefCell<HashMap<&'static str, Option<resvg::usvg::Tree>>> =
         RefCell::new(HashMap::new());
+    // Последний снимок фона и признак, что живой захват доступен.
+    static BACKDROP: RefCell<Vec<u32>> = RefCell::new(Vec::new());
+    static LIVE: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
@@ -153,13 +158,34 @@ unsafe fn measure(dc: HDC, s: &str) -> i32 {
 }
 
 unsafe fn paint(hwnd: HWND) {
-    let screen = GetDC(hwnd);
+    let Some((bg, w, h)) = backdrop::capture(hwnd, LIVE.with(|l| l.get())) else { return; };
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
+
+    // Плавающая стеклянная капсула с отступами от краёв экрана.
+    let (mx, my) = (px(6).max(0) as usize, px(2).max(0) as usize);
+    let style = glass::Style {
+        radius: h as f32,
+        blur: px(5).max(1) as usize,
+        bezel: px(12) as f32,
+        refraction: px(14) as f32,
+        tint: 0x10141C,
+        tint_alpha: 0.28,
+    };
+    let mut pixels = vec![0u32; w * h];
+    let mut mask = vec![0u8; w * h];
+    glass::surface(&bg, w, h, (mx, my, w.saturating_sub(2 * mx), h.saturating_sub(2 * my)), style, &mut pixels, &mut mask);
+    BACKDROP.with(|c| *c.borrow_mut() = bg);
+
+    let screen = GetDC(hwnd);
     let dc = CreateCompatibleDC(screen);
-    let bmp = CreateCompatibleBitmap(screen, r.right, r.bottom);
+    let Some((bmp, bits)) = backdrop::dib(screen, w as i32, h as i32) else {
+        DeleteDC(dc);
+        ReleaseDC(hwnd, screen);
+        return;
+    };
     let old_bmp = SelectObject(dc, bmp);
-    FillRect(dc, &r, GetStockObject(BLACK_BRUSH));
+    std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits, w * h);
 
     let normal = font("Segoe UI Variable", 13, 500);
     let bold = font("Segoe UI Variable Display", 13, 650);
@@ -173,10 +199,13 @@ unsafe fn paint(hwnd: HWND) {
     let app: String = if app.is_empty() { "Проводник".into() } else { app.chars().take(24).collect() };
     // Apple — первая кнопка меню; логотип загружается из готового SVG-файла.
     let labels = ["Файл", "Правка", "Вид", "Окно", "Справка"];
-    let mut x = px(10);
-    let apple_width = px(36);
+    let mut x = px(14);
+    SelectObject(dc, bold);
+    let brand_width = measure(dc, "Apple");
+    let apple_width = px(36) + brand_width + px(8);
     s.zones[0] = (x, x + apple_width);
     draw_svg_icon(dc, "apple", x + px(8), (r.bottom - px(20)) / 2, px(20));
+    text(dc, "Apple", RECT { left: x + px(32), right: x + px(32) + brand_width, ..r }, DT_LEFT);
     x += apple_width;
 
     SelectObject(dc, bold);
@@ -198,7 +227,7 @@ unsafe fn paint(hwnd: HWND) {
     let months = ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."];
     let date = format!("{}, {} {}  {:02}:{:02}", days[t.wDayOfWeek as usize], t.wDay, months[t.wMonth as usize - 1], t.wHour, t.wMinute);
     let cy = r.bottom / 2;
-    let mut x = r.right - px(16) - measure(dc, &date);
+    let mut x = r.right - px(20) - measure(dc, &date);
     text(dc, &date, RECT { left: x, right: r.right, ..r }, DT_LEFT); RIGHT[0] = x;
 
     for (i, icon_name) in ["control-center", "bluetooth", "search", "wifi", "volume", "focus"].iter().enumerate() {
@@ -215,7 +244,7 @@ unsafe fn paint(hwnd: HWND) {
     SelectObject(dc, small);
     text(dc, layout(s.target), RECT { left: x, right: x + px(30), ..r }, DT_CENTER); RIGHT[7] = x;
 
-    present(hwnd, dc, r.right, r.bottom);
+    present(hwnd, dc, bits, &mask, w, h);
 
     SelectObject(dc, old_pen);
     SelectObject(dc, old_brush);
@@ -228,32 +257,26 @@ unsafe fn paint(hwnd: HWND) {
     ReleaseDC(hwnd, screen);
 }
 
-// Чёрный фон становится прозрачным
-unsafe fn present(hwnd: HWND, src: HDC, w: i32, h: i32) {
-    let mut info: BITMAPINFO = zeroed();
-    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    info.bmiHeader.biWidth = w;
-    info.bmiHeader.biHeight = -h;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    let mut bits = null_mut();
-    let dc = CreateCompatibleDC(src);
-    let bmp = CreateDIBSection(src, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if bmp.is_null() { DeleteDC(dc); return; }
-    let old = SelectObject(dc, bmp);
-    BitBlt(dc, 0, 0, w, h, src, 0, 0, SRCCOPY);
+// Форма капсулы задаёт прозрачность окна (GDI сам альфа-канал не пишет).
+unsafe fn present(hwnd: HWND, dc: HDC, bits: *mut u32, mask: &[u8], w: usize, h: usize) {
     GdiFlush();
-    for p in std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize) {
-        let a = (*p & 0xFF).max((*p >> 8) & 0xFF).max((*p >> 16) & 0xFF).max(1);
-        *p = (*p & 0x00FFFFFF) | (a << 24);
+    for (p, &m) in std::slice::from_raw_parts_mut(bits, w * h).iter_mut().zip(mask) {
+        let a = (m as u32).max(1); // 1: клики по прозрачным краям остаются у панели
+        let m = m as u32;
+        let channel = |shift: u32| (((*p >> shift) & 0xFF) * m / 255) << shift;
+        *p = (a << 24) | channel(16) | channel(8) | channel(0);
     }
-    let size = SIZE { cx: w, cy: h };
+    let size = SIZE { cx: w as i32, cy: h as i32 };
     let zero = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &zero, 0, &blend, ULW_ALPHA);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+}
+
+// Перерисовывает панель, только если фон за ней изменился.
+unsafe fn refresh_backdrop(hwnd: HWND) {
+    if IsWindowVisible(hwnd) == 0 { return; }
+    let Some((bg, _, _)) = backdrop::capture(hwnd, LIVE.with(|l| l.get())) else { return; };
+    if BACKDROP.with(|c| *c.borrow() != bg) { paint(hwnd); }
 }
 
 unsafe fn appbar(hwnd: HWND) -> APPBARDATA {
@@ -360,7 +383,9 @@ unsafe fn click_right(x: i32) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER => update(hwnd), WM_MOUSEWHEEL => send(&[if ((w >> 16) as u16 as i16) > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }]),
+        WM_TIMER if w == 2 => refresh_backdrop(hwnd),
+        WM_TIMER => update(hwnd),
+        WM_MOUSEWHEEL => send(&[if ((w >> 16) as u16 as i16) > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }]),
         WM_LBUTTONUP => {
             let x = (l & 0xFFFF) as i32;
             let hit = state().zones.iter().position(|z| x >= z.0 && x < z.1);
@@ -399,11 +424,13 @@ fn main() {
             class.as_ptr(), class.as_ptr(), WS_POPUP,
             0, 0, 0, 0, null_mut(), null_mut(), instance, null(),
         );
+        LIVE.with(|l| l.set(backdrop::exclude(hwnd)));
         SHAppBarMessage(ABM_NEW, &mut appbar(hwnd));
         dock(hwnd);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         update(hwnd);
         SetTimer(hwnd, 1, 1000, None);
+        SetTimer(hwnd, 2, 100, None);
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

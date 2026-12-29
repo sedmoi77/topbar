@@ -1,4 +1,4 @@
-use std::{mem::zeroed, ptr::{null, null_mut}};
+use std::{mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
     Devices::Display::*, Foundation::*, Graphics::{Dwm::*, Gdi::*},

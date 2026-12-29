@@ -5,7 +5,7 @@ use windows_sys::Win32::{
     System::Com::*, System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
-use crate::{font, open, px, send, text, wide};
+use crate::{draw_svg_icon, font, open, px, send, text, wide};
 
 static mut WINDOW: HWND = null_mut();
 static mut VOLUME: f32 = 0.0;
@@ -159,17 +159,16 @@ unsafe fn draw_tile(
     dc: HDC,
     x: i32,
     y: i32,
-    icon: &str,
+    icon: &'static str,
     name: &str,
     sub: &str,
     bold: HFONT,
     small: HFONT,
-    icons: HFONT,
 ) {
     glass_card(dc, rect(x, y, 194, 70), 14);
     round(dc, rect(x + 13, y + 15, 40, 40), 12, 0x005A5650);
     outline(dc, rect(x + 13, y + 15, 40, 40), 12, 0x00817B72);
-    label(dc, icon, icons, rect(x + 13, y + 15, 40, 40), 0x00FFFFFF, DT_CENTER);
+    draw_svg_icon(dc, icon, px(x + 13), px(y + 15), px(40));
     label(dc, name, bold, rect(x + 64, y + 12, 118, 24), 0x00FFFFFF, DT_LEFT);
     label(dc, sub, small, rect(x + 64, y + 37, 120, 20), 0x00D0CCC5, DT_LEFT);
 }
@@ -182,10 +181,9 @@ unsafe fn draw_slider(
     value: f32,
     bold: HFONT,
     small: HFONT,
-    icons: HFONT,
 ) {
     glass_card(dc, rect(16, y, 400, 82), 15);
-    label(dc, icon, icons, rect(28, y + 8, 32, 30), 0x00F2F0EC, DT_CENTER);
+    draw_svg_icon(dc, icon, px(29), px(y + 8), px(26));
     label(dc, name, bold, rect(66, y + 7, 220, 26), 0x00FFFFFF, DT_LEFT);
 
     let value_text = if value < 0.0 {
@@ -218,33 +216,32 @@ unsafe fn paint(hwnd: HWND) {
     let title = font("Inter", 20, 700);
     let bold = font("Inter", 17, 600);
     let small = font("Inter", 14, 500);
-    let icons = font("Segoe Fluent Icons", 25, 400);
 
     label(dc, "Пункт управления", title, rect(20, 12, 270, 30), 0x00FFFFFF, DT_LEFT);
     label(dc, "Быстрые настройки", small, rect(21, 39, 260, 20), 0x00D0CCC5, DT_LEFT);
 
     // Сетка быстрых действий: две колонки, три ряда.
-    draw_tile(dc, 16, 64,  "\u{E701}", "Wi-Fi", "Доступные сети", bold, small, icons);
-    draw_tile(dc, 222, 64, "\u{E702}", "Bluetooth", "Устройства", bold, small, icons);
-    draw_tile(dc, 16, 146, "\u{E72D}", "Обмен", "С устройствами", bold, small, icons);
-    draw_tile(dc, 222, 146, "\u{E708}", "Не беспокоить", "Уведомления", bold, small, icons);
-    draw_tile(dc, 16, 228, "\u{E7C4}", "Обзор окон", "Рабочие столы", bold, small, icons);
-    draw_tile(dc, 222, 228, "\u{E7F4}", "Проекция", "Подключить экран", bold, small, icons);
+    draw_tile(dc, 16, 64,  "wifi", "Wi-Fi", "Доступные сети", bold, small);
+    draw_tile(dc, 222, 64, "bluetooth", "Bluetooth", "Устройства", bold, small);
+    draw_tile(dc, 16, 146, "share", "Обмен", "С устройствами", bold, small);
+    draw_tile(dc, 222, 146, "moon-stars", "Не беспокоить", "Уведомления", bold, small);
+    draw_tile(dc, 16, 228, "grid", "Обзор окон", "Рабочие столы", bold, small);
+    draw_tile(dc, 222, 228, "display", "Проекция", "Подключить экран", bold, small);
 
-    draw_slider(dc, 310, "\u{E706}", "Яркость", BRIGHT, bold, small, icons);
-    draw_slider(dc, 404, "\u{E767}", "Звук", VOLUME, bold, small, icons);
+    draw_slider(dc, 310, "brightness", "Яркость", BRIGHT, bold, small);
+    draw_slider(dc, 404, "volume", "Звук", VOLUME, bold, small);
 
     glass_card(dc, rect(16, 498, 400, 100), 15);
     label(dc, "Медиа", bold, rect(30, 515, 150, 24), 0x00FFFFFF, DT_LEFT);
     label(dc, "Управление воспроизведением", small, rect(30, 541, 170, 34), 0x00D0CCC5, DT_LEFT);
 
-    for (x, icon) in [(208, "\u{E892}"), (268, "\u{E768}"), (328, "\u{E893}")] {
+    for (x, icon) in [(208, "previous"), (268, "play"), (328, "next")] {
         round(dc, rect(x, 526, 44, 44), 14, 0x005A5650);
         outline(dc, rect(x, 526, 44, 44), 14, 0x00817B72);
-        label(dc, icon, icons, rect(x, 526, 44, 44), 0x00FFFFFF, DT_CENTER);
+        draw_svg_icon(dc, icon, px(x + 10), px(536), px(24));
     }
 
-    for f in [title, bold, small, icons] {
+    for f in [title, bold, small] {
         DeleteObject(f);
     }
     EndPaint(hwnd, &ps);

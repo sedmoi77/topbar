@@ -227,7 +227,7 @@ unsafe fn paint(hwnd: HWND) {
     label(dc, &track, bold, rect(30, 536, 240, 25), 0x00FFFFFF, DT_LEFT | DT_END_ELLIPSIS);
     label(dc, &artist, small, rect(30, 562, 240, 22), 0x00C8D0D8, DT_LEFT | DT_END_ELLIPSIS);
 
-    for (x, icon) in [(286, "previous"), (344, if media_state.playing { "pause" } else { "play" }), (402, "next")] {
+    for (x, icon) in [(282, "previous"), (336, if media_state.playing { "pause" } else { "play" }), (390, "next")] {
         round(dc, rect(x, 544, 42, 42), 14, 0x004B5662);
         outline(dc, rect(x, 544, 42, 42), 14, 0x008A9AAA);
         draw_svg_icon(dc, icon, px(x + 9), px(553), px(24));
@@ -274,9 +274,9 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
         if x < 216 { send(&[VK_LWIN, VK_TAB]); }
         else { send(&[VK_LWIN, b'K' as u16]); }
     } else if (498..616).contains(&y) {
-        if (286..328).contains(&x) { send(&[VK_MEDIA_PREV_TRACK]); }
-        else if (344..386).contains(&x) { send(&[VK_MEDIA_PLAY_PAUSE]); }
-        else if (402..444).contains(&x) { send(&[VK_MEDIA_NEXT_TRACK]); }
+        if (282..324).contains(&x) { send(&[VK_MEDIA_PREV_TRACK]); }
+        else if (336..378).contains(&x) { send(&[VK_MEDIA_PLAY_PAUSE]); }
+        else if (390..432).contains(&x) { send(&[VK_MEDIA_NEXT_TRACK]); }
     }
 }
 
@@ -284,6 +284,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     let (x, y) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
     match msg {
         WM_PAINT => paint(hwnd),
+        WM_TIMER => { InvalidateRect(hwnd, null(), 0); }
         WM_ERASEBKGND => { return 1; },
         WM_LBUTTONDOWN => click(hwnd, x, y),
         WM_MOUSEMOVE => if DRAG != 0 { slide(x) },
@@ -331,6 +332,7 @@ pub unsafe fn toggle() {
 
     VOLUME = volume(None);
     BRIGHT = brightness(None);
+    SetTimer(WINDOW, 1, 1000, None);
     ShowWindow(WINDOW, SW_SHOW);
     SetForegroundWindow(WINDOW);
     InvalidateRect(WINDOW, null(), 1);

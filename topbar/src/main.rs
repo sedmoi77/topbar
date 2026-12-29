@@ -5,6 +5,7 @@ mod control;
 mod display;
 mod flyout;
 mod sound;
+mod stage;
 mod glass;
 mod media;
 mod scroll;
@@ -27,6 +28,28 @@ use windows_sys::Win32::{
 const HEIGHT: i32 = 40; // высота панели при масштабе 100%
 const APPBAR_MSG: u32 = WM_APP + 1;
 
+// Расположения окна: колонка, строка, ширина, высота в половинах экрана.
+const TILES: [(i32, i32, i32, i32); 6] = [(0, 0, 1, 2), (1, 0, 1, 2), (0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 1, 1), (1, 1, 1, 1)];
+
+// Ctrl + Alt + клавиша. Первые шесть соответствуют TILES.
+unsafe fn register_hotkeys(hwnd: HWND) {
+    let keys = [VK_LEFT, VK_RIGHT, b'U' as u16, b'I' as u16, b'J' as u16, b'K' as u16, b'S' as u16, b'M' as u16, VK_UP, VK_DOWN];
+    for (id, key) in keys.iter().enumerate() {
+        RegisterHotKey(hwnd, id as i32, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, *key as u32);
+    }
+}
+
+unsafe fn hotkey(id: usize) {
+    let front = GetForegroundWindow();
+    match id {
+        0..=5 => stage::tile(front, TILES[id]),
+        6 => stage::toggle(),
+        7 => send(&[VK_LWIN, VK_TAB]),
+        8 => if stage::is_app_window(front) { ShowWindow(front, SW_MAXIMIZE); },
+        _ => if stage::is_app_window(front) { ShowWindow(front, SW_RESTORE); },
+    }
+}
+
 struct State {
     title: String,
     scale: i32, // DPI
@@ -44,7 +67,10 @@ unsafe fn update(hwnd: HWND) {
     let s = state();
     // Название активного окна
     let active = GetForegroundWindow();
-    if active != hwnd && !active.is_null() {
+    let mut owner = 0;
+    GetWindowThreadProcessId(active, &mut owner);
+    // Свои окна (шторки, меню) не считаются активным приложением.
+    if owner != windows_sys::Win32::System::Threading::GetCurrentProcessId() && !active.is_null() {
         s.target = active;
         let mut buf = [0u16; 256];
         let n = GetWindowTextW(active, buf.as_mut_ptr(), 256);
@@ -465,7 +491,11 @@ unsafe fn open_menu(hwnd: HWND, index: usize) {
         1 => &["Новый", "Открыть", "Сохранить", "Закрыть окно"],
         2 => &["Отменить", "Вырезать", "Копировать", "Вставить", "Выделить всё"],
         3 => &["Увеличить", "Уменьшить", "Полный экран"],
-        4 => &["Свернуть", "Развернуть", "Восстановить"],
+        4 => &["Свернуть", "Развернуть", "Восстановить",
+            "Левая половина\tCtrl+Alt+←", "Правая половина\tCtrl+Alt+→",
+            "Верхняя левая четверть\tCtrl+Alt+U", "Верхняя правая четверть\tCtrl+Alt+I",
+            "Нижняя левая четверть\tCtrl+Alt+J", "Нижняя правая четверть\tCtrl+Alt+K",
+            "Менеджер сцен\tCtrl+Alt+S", "Mission Control\tCtrl+Alt+M"],
         _ => &["Справка"],
     };
     let target = state().target;
@@ -491,7 +521,12 @@ unsafe fn open_menu(hwnd: HWND, index: usize) {
         1 => send([&[c, b'N' as u16], &[c, b'O' as u16], &[c, b'S' as u16], &[VK_MENU, VK_F4]][n]),
         2 => send(&[c, b"ZXCVA"[n] as u16]),
         3 => send([&[c, VK_OEM_PLUS][..], &[c, VK_OEM_MINUS][..], &[VK_F11][..]][n]),
-        4 => { ShowWindow(target, [SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE][n]); }
+        4 => match n {
+            0..=2 => { ShowWindow(target, [SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE][n]); }
+            3..=8 => stage::tile(target, TILES[n - 3]),
+            9 => stage::toggle(),
+            _ => send(&[VK_LWIN, VK_TAB]),
+        },
         _ => send(&[VK_F1]),
     }
 }
@@ -533,6 +568,7 @@ unsafe fn click_right(x: i32) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        WM_HOTKEY => hotkey(w as usize),
         WM_TIMER if w == 2 => refresh_backdrop(hwnd),
         WM_TIMER => update(hwnd),
         WM_MOUSEWHEEL => {
@@ -555,11 +591,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         // Прячемся, когда игра или видео на весь экран
         APPBAR_MSG if w as u32 == ABN_FULLSCREENAPP => {
             scroll::FULLSCREEN.store(l != 0, std::sync::atomic::Ordering::Relaxed);
+            stage::set_hidden(l != 0);
             ShowWindow(hwnd, if l != 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
         APPBAR_MSG if w as u32 == ABN_POSCHANGED => dock(hwnd),
         WM_DISPLAYCHANGE => dock(hwnd),
         WM_DESTROY => {
+            stage::disable();
             SHAppBarMessage(ABM_REMOVE, &mut appbar(hwnd));
             PostQuitMessage(0);
         }
@@ -594,6 +632,7 @@ fn main() {
         update(hwnd);
         SetTimer(hwnd, 1, 1000, None);
         SetTimer(hwnd, 2, 100, None);
+        register_hotkeys(hwnd);
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

@@ -66,6 +66,7 @@ fn svg_source(name: &'static str) -> Option<&'static [u8]> {
         "brightness" => include_bytes!("../assets/icons/sun.svg"),
         "previous" => include_bytes!("../assets/icons/player-track-prev.svg"),
         "play" => include_bytes!("../assets/icons/player-play.svg"),
+        "pause" => include_bytes!("../assets/icons/player-pause.svg"),
         "next" => include_bytes!("../assets/icons/player-track-next.svg"),
         _ => return None,
     })

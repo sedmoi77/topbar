@@ -25,6 +25,20 @@ if (Test-Path "$dir\.git") {
 }
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось скачать код.' }
 
+# Шрифт Inter (бесплатный, очень похож на шрифт macOS).
+if (-not (Test-Path "$dir\fonts\Inter-Bold.ttf")) {
+    try {
+        $zip = Join-Path $env:TEMP 'inter.zip'
+        $unpacked = Join-Path $env:TEMP 'inter-font'
+        Invoke-WebRequest https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip -OutFile $zip -UseBasicParsing
+        Expand-Archive $zip $unpacked -Force
+        New-Item -ItemType Directory -Force "$dir\fonts" | Out-Null
+        Get-ChildItem $unpacked -Recurse -Include Inter-Regular.ttf, Inter-Bold.ttf | Copy-Item -Destination "$dir\fonts"
+    } catch {
+        Write-Host 'Шрифт Inter не скачался, будет системный.'
+    }
+}
+
 Stop-Process -Name topbar -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 $ErrorActionPreference = 'Continue'

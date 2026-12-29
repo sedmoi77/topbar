@@ -4,6 +4,7 @@ mod backdrop;
 mod control;
 mod glass;
 mod media;
+mod scroll;
 use std::{cell::RefCell, collections::HashMap, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 
 thread_local! {
@@ -49,9 +50,62 @@ unsafe fn update(hwnd: HWND) {
     paint(hwnd);
 }
 
-unsafe fn text(dc: HDC, s: &str, mut r: RECT, flags: u32) {
-    let w = wide(s);
-    DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+// Текст как в macOS: рисуем в 4 раза крупнее и усредняем. Получается мягкое
+// сглаживание без хинтинга и цветной бахромы ClearType.
+unsafe fn text(dc: HDC, s: &str, r: RECT, flags: u32) {
+    const K: i32 = 4;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 { return; }
+    let mut lf: LOGFONTW = zeroed();
+    GetObjectW(GetCurrentObject(dc, OBJ_FONT as _), size_of::<LOGFONTW>() as i32, &mut lf as *mut _ as *mut _);
+    lf.lfHeight *= K;
+    lf.lfWidth = 0;
+
+    let big_dc = CreateCompatibleDC(dc);
+    let out_dc = CreateCompatibleDC(dc);
+    let big = backdrop::dib(dc, w * K, h * K);
+    let out = backdrop::dib(dc, w, h);
+    if let (Some((big_bmp, big_bits)), Some((out_bmp, out_bits))) = (big, out) {
+        let big_font = CreateFontIndirectW(&lf);
+        let old_bmp = SelectObject(big_dc, big_bmp);
+        let old_font = SelectObject(big_dc, big_font);
+        SetBkMode(big_dc, TRANSPARENT as i32);
+        SetTextColor(big_dc, 0x00FFFFFF);
+        let wide_text = wide(s);
+        let mut area = RECT { left: 0, top: 0, right: w * K, bottom: h * K };
+        DrawTextW(big_dc, wide_text.as_ptr(), -1, &mut area, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        GdiFlush();
+
+        let color = GetTextColor(dc); // 0x00BBGGRR
+        let (red, green, blue) = (color & 255, (color >> 8) & 255, (color >> 16) & 255);
+        let source = std::slice::from_raw_parts(big_bits, (w * K * h * K) as usize);
+        let target = std::slice::from_raw_parts_mut(out_bits, (w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0u32;
+                for dy in 0..K {
+                    for dx in 0..K {
+                        sum += source[((y * K + dy) * w * K + x * K + dx) as usize] & 255;
+                    }
+                }
+                // Чуть плотнее линии, как в macOS.
+                let a = ((sum as f32 / (K * K) as f32 / 255.0).powf(0.85) * 255.0) as u32;
+                target[(y * w + x) as usize] =
+                    (a << 24) | ((red * a / 255) << 16) | ((green * a / 255) << 8) | (blue * a / 255);
+            }
+        }
+        let old_out = SelectObject(out_dc, out_bmp);
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        AlphaBlend(dc, r.left, r.top, w, h, out_dc, 0, 0, w, h, blend);
+        SelectObject(out_dc, old_out);
+        SelectObject(big_dc, old_font);
+        SelectObject(big_dc, old_bmp);
+        DeleteObject(big_font);
+    }
+    if let Some((bmp, _)) = big { DeleteObject(bmp); }
+    if let Some((bmp, _)) = out { DeleteObject(bmp); }
+    DeleteDC(big_dc);
+    DeleteDC(out_dc);
 }
 
 // Все значки интерфейса — векторные SVG из одного набора Tabler Outline.
@@ -59,12 +113,12 @@ unsafe fn text(dc: HDC, s: &str, mut r: RECT, flags: u32) {
 fn svg_source(name: &'static str) -> Option<&'static [u8]> {
     Some(match name {
         "apple" => include_bytes!("../assets/apple.svg"),
-        "control-center" => include_bytes!("../assets/icons/adjustments.svg"),
-        "bluetooth" => include_bytes!("../assets/icons/bluetooth.svg"),
-        "search" => include_bytes!("../assets/icons/search.svg"),
-        "wifi" => include_bytes!("../assets/icons/wifi-high.svg"),
-        "volume" => include_bytes!("../assets/icons/volume-2.svg"),
-        "focus" => include_bytes!("../assets/icons/moon-stars.svg"),
+        "control-center" => include_bytes!("../assets/mac/control.svg"),
+        "bluetooth" => include_bytes!("../assets/mac/bluetooth.svg"),
+        "search" => include_bytes!("../assets/mac/search.svg"),
+        "wifi" => include_bytes!("../assets/mac/wifi.svg"),
+        "volume" => include_bytes!("../assets/mac/volume.svg"),
+        "focus" | "moon-stars" => include_bytes!("../assets/mac/moon.svg"),
         "share" => include_bytes!("../assets/icons/share-network.svg"),
         "grid" => include_bytes!("../assets/icons/squares-four.svg"),
         "display" => include_bytes!("../assets/icons/monitor.svg"),
@@ -159,6 +213,18 @@ unsafe fn installed(name: &str) -> bool {
 }
 
 // Ближайший к Apple шрифт из установленных: SF Pro, затем Inter, затем системный.
+// Inter, скачанный run.ps1, подключается только для топбара, без установки в Windows.
+unsafe fn load_fonts() {
+    let Ok(exe) = std::env::current_exe() else { return; };
+    for dir in exe.ancestors().skip(1).take(4) {
+        let Ok(files) = std::fs::read_dir(dir.join("fonts")) else { continue; };
+        for file in files.flatten() {
+            let path = wide(&file.path().to_string_lossy());
+            AddFontResourceExW(path.as_ptr(), FR_PRIVATE, null());
+        }
+    }
+}
+
 fn family() -> &'static str {
     static FAMILY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
     FAMILY.get_or_init(|| {
@@ -229,7 +295,7 @@ unsafe fn paint(hwnd: HWND) {
     let apple_width = px(40) + brand_width + px(8);
     s.zones[0] = (x, x + apple_width);
     draw_svg_icon(dc, "apple", x + px(8), (r.bottom - px(23)) / 2, px(23));
-    text(dc, "Apple", RECT { left: x + px(36), right: x + px(36) + brand_width, ..r }, DT_LEFT);
+    text(dc, "Apple", RECT { left: x + px(36), right: x + px(42) + brand_width, ..r }, DT_LEFT);
     x += apple_width;
 
     SelectObject(dc, bold);
@@ -347,7 +413,7 @@ unsafe fn send(keys: &[u16]) {
 
 unsafe fn open_menu(hwnd: HWND, index: usize) {
     let items: &[&str] = match index {
-        0 => &["Пуск", "Параметры", "Диспетчер задач", "Закрыть панель"],
+        0 => &["Пуск", "Параметры", "Диспетчер задач", "Закрыть панель", "Плавная прокрутка: вкл/выкл"],
         1 => &["Новый", "Открыть", "Сохранить", "Закрыть окно"],
         2 => &["Отменить", "Вырезать", "Копировать", "Вставить", "Выделить всё"],
         3 => &["Увеличить", "Уменьшить", "Полный экран"],
@@ -371,7 +437,8 @@ unsafe fn open_menu(hwnd: HWND, index: usize) {
             0 => send(&[VK_LWIN]),
             1 => send(&[VK_LWIN, b'I' as u16]),
             2 => send(&[c, VK_SHIFT, VK_ESCAPE]),
-            _ => { DestroyWindow(hwnd); }
+            3 => { DestroyWindow(hwnd); }
+            _ => { scroll::ENABLED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed); }
         },
         1 => send([&[c, b'N' as u16], &[c, b'O' as u16], &[c, b'S' as u16], &[VK_MENU, VK_F4]][n]),
         2 => send(&[c, b"ZXCVA"[n] as u16]),
@@ -409,7 +476,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     match msg {
         WM_TIMER if w == 2 => refresh_backdrop(hwnd),
         WM_TIMER => update(hwnd),
-        WM_MOUSEWHEEL => send(&[if ((w >> 16) as u16 as i16) > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }]),
+        WM_MOUSEWHEEL => {
+            // Плавная прокрутка шлёт мелкие шаги: копим до одного щелчка.
+            static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+            use std::sync::atomic::Ordering::Relaxed;
+            let delta = ((w >> 16) as u16 as i16) as i32;
+            let total = WHEEL.load(Relaxed) + delta;
+            for _ in 0..(total / 120).abs() {
+                send(&[if total > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }]);
+            }
+            WHEEL.store(total % 120, Relaxed);
+        }
         WM_LBUTTONUP => {
             let x = (l & 0xFFFF) as i32;
             let hit = state().zones.iter().position(|z| x >= z.0 && x < z.1);
@@ -418,6 +495,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         // Прячемся, когда игра или видео на весь экран
         APPBAR_MSG if w as u32 == ABN_FULLSCREENAPP => {
+            scroll::FULLSCREEN.store(l != 0, std::sync::atomic::Ordering::Relaxed);
             ShowWindow(hwnd, if l != 0 { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
         APPBAR_MSG if w as u32 == ABN_POSCHANGED => dock(hwnd),
@@ -435,6 +513,8 @@ fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         state().scale = GetDpiForSystem() as i32;
+        load_fonts();
+        scroll::start();
         let class = wide("RustTopBar");
         let instance = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = zeroed();

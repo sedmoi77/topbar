@@ -138,7 +138,7 @@ unsafe fn draw_tile(
 ) {
     canvas.plate(rect(x, y, 194, 70), 18, 0xFFFFFF, 0.10);
     canvas.plate(rect(x + 13, y + 15, 40, 40), 20, 0xFFFFFF, 0.14);
-    draw_svg_icon(dc, icon, px(x + 13), px(y + 15), px(40));
+    draw_svg_icon(dc, icon, px(x + 21), px(y + 23), px(24));
     label(dc, name, bold, rect(x + 62, y + 12, 130, 24), 0x00F5F6F8, DT_LEFT);
     label(dc, sub, small, rect(x + 62, y + 37, 130, 22), 0x00AEB6C2, DT_LEFT);
 }

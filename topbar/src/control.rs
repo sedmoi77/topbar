@@ -176,7 +176,7 @@ unsafe fn draw_tile(
 unsafe fn draw_slider(
     dc: HDC,
     y: i32,
-    icon: &str,
+    icon: &'static str,
     name: &str,
     value: f32,
     bold: HFONT,

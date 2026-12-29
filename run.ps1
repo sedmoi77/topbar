@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Не удалось скачать код.' }
 Stop-Process -Name topbar -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 $ErrorActionPreference = 'Continue'
-cargo build --release --manifest-path "$dir\topbar\Cargo.toml"
+cargo build --release --manifest-path "$dir\topbar\Cargo.toml" --target-dir "$dir\build"
 if ($LASTEXITCODE -ne 0) { Write-Host 'Сборка не удалась, пришли текст ошибки.'; return }
-Start-Process "$dir\topbar\target\release\topbar.exe"
+Start-Process "$dir\build\release\topbar.exe"
 Write-Host "Готово. Расширение для браузера: $dir\browser-smooth-scroll"

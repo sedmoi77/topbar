@@ -122,9 +122,68 @@ unsafe fn outline(dc: HDC, r: RECT, radius: i32, color: u32) {
 }
 
 unsafe fn glass_card(dc: HDC, r: RECT, radius: i32) {
-    // Матовые графитовые карточки с тонким светлым краем.
-    round(dc, r, radius, 0x00363D46);
-    outline(dc, r, radius, 0x006F7D8C);
+    // Per-pixel premultiplied-alpha surface: the DWM acrylic backdrop remains
+    // visible through the card instead of being covered by an opaque GDI brush.
+    let width = r.right - r.left;
+    let height = r.bottom - r.top;
+    if width <= 0 || height <= 0 { return; }
+
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bitmap.is_null() || bits.is_null() {
+        if !bitmap.is_null() { DeleteObject(bitmap); }
+        return;
+    }
+
+    let source = CreateCompatibleDC(dc);
+    if source.is_null() {
+        DeleteObject(bitmap);
+        return;
+    }
+    let old = SelectObject(source, bitmap);
+    let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize);
+    let corner = px(radius).min(width.min(height) / 2) as f32;
+
+    for y in 0..height {
+        for x in 0..width {
+            let cx = if (x as f32) < corner { corner } else if (x as f32) > width as f32 - corner { width as f32 - corner } else { x as f32 };
+            let cy = if (y as f32) < corner { corner } else if (y as f32) > height as f32 - corner { height as f32 - corner } else { y as f32 };
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let coverage = (corner + 0.65 - distance).clamp(0.0, 1.0);
+
+            let edge = y < px(1) || x < px(1) || x >= width - px(1) || y >= height - px(1);
+            let shine = if y < px(2) { 34.0 } else { 0.0 };
+            let alpha = ((if edge { 118.0 } else { 62.0 + shine }) * coverage).round() as u8;
+            let shade = if y < height / 2 { 236u16 } else { 190u16 };
+            let i = ((y * width + x) * 4) as usize;
+            // Cool graphite glass, premultiplied BGRA for AlphaBlend.
+            pixels[i] = (shade * alpha as u16 / 255) as u8;
+            pixels[i + 1] = ((shade + 4).min(255) * alpha as u16 / 255) as u8;
+            pixels[i + 2] = ((shade + 10).min(255) * alpha as u16 / 255) as u8;
+            pixels[i + 3] = alpha;
+        }
+    }
+
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    AlphaBlend(dc, r.left, r.top, width, height, source, 0, 0, width, height, blend);
+    SelectObject(source, old);
+    DeleteObject(bitmap);
+    DeleteDC(source);
 }
 
 unsafe fn label(dc: HDC, s: &str, f: HFONT, r: RECT, color: u32, flags: u32) {

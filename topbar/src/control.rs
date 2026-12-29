@@ -2,7 +2,7 @@ use std::{ffi::c_void, mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
     Devices::Display::*, Foundation::*, Graphics::{Dwm::*, Gdi::*},
-    System::Com::*,
+    System::{Com::*, LibraryLoader::GetModuleHandleW},
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
 use crate::{draw_svg_icon, font, media, open, px, send, text, wide};

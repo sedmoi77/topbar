@@ -72,7 +72,7 @@ unsafe fn draw_apple(dc: HDC, x: i32, y: i32, side: i32) {
             let color = alpha | (alpha << 8) | (alpha << 16);
             let dx = (index as u32 % size) as i32;
             let dy = (index as u32 / size) as i32;
-            SetPixelV(dc, x + dx, y + dy, color);
+            unsafe { SetPixelV(dc, x + dx, y + dy, color); }
         }
     });
 }

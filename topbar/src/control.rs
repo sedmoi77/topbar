@@ -34,7 +34,7 @@ extern "system" {
 // DWM renders the blurred desktop behind this non-layered popup.
 unsafe fn enable_acrylic(hwnd: HWND) -> bool {
     let dark: i32 = 1;
-    let backdrop: i32 = 4; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+    let backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
     let corner: i32 = 2;   // DWMWCP_ROUND
 
     let dark_ok = DwmSetWindowAttribute(
@@ -256,12 +256,15 @@ unsafe fn paint(hwnd: HWND) {
 
     if !ACRYLIC {
         round(dc, all, 0, 0x00252B33);
+    } else {
+        glass_card(dc, all, 28);
+        outline(dc, all, 28, 0x007F8D9C);
     }
 
     SetBkMode(dc, TRANSPARENT as i32);
-    let title = font("Inter", 20, 700);
-    let bold = font("Inter", 17, 600);
-    let small = font("Inter", 14, 500);
+    let title = font("Segoe UI Variable Display", 22, 600);
+    let bold = font("Segoe UI Variable", 15, 600);
+    let small = font("Segoe UI Variable", 13, 400);
 
     label(dc, "Пункт управления", title, rect(20, 12, 270, 30), 0x00FFFFFF, DT_LEFT);
     label(dc, "Быстрые настройки", small, rect(21, 39, 260, 20), 0x00D0CCC5, DT_LEFT);
@@ -396,7 +399,6 @@ pub unsafe fn toggle() {
 
     ACRYLIC = enable_acrylic(WINDOW);
     media::start();
-    SetWindowRgn(WINDOW, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(36), px(36)), 0);
 
     VOLUME = volume(None);
     BRIGHT = brightness(None);

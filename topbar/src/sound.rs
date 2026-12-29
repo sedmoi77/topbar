@@ -181,7 +181,8 @@ unsafe fn sessions(device: *mut c_void, apps: &mut Vec<App>) {
 }
 
 unsafe fn load() -> Mixer {
-    let mut mixer = Mixer { device: "Звук".into(), ..Mixer::default() };
+    let mut mixer = Mixer::default();
+    mixer.device = "Звук".into();
     let Some(device) = default_device() else { return mixer; };
     if let Some(name) = device_name(device) { mixer.device = name; }
     // IAudioEndpointVolume

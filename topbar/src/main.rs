@@ -20,7 +20,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-const HEIGHT: i32 = 34; // высота панели при масштабе 100%
+const HEIGHT: i32 = 40; // высота панели при масштабе 100%
 const APPBAR_MSG: u32 = WM_APP + 1;
 
 struct State {
@@ -145,8 +145,32 @@ unsafe fn draw_svg_icon(dc: HDC, name: &'static str, x: i32, y: i32, side: i32) 
     DeleteDC(source_dc);
 }
 
-unsafe fn font(name: &str, size: i32, weight: i32) -> HFONT {
+unsafe fn installed(name: &str) -> bool {
     let face = wide(name);
+    let dc = GetDC(null_mut());
+    let probe = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr());
+    let old = SelectObject(dc, probe);
+    let mut actual = [0u16; 64];
+    let n = GetTextFaceW(dc, 64, actual.as_mut_ptr());
+    SelectObject(dc, old);
+    DeleteObject(probe);
+    ReleaseDC(null_mut(), dc);
+    String::from_utf16_lossy(&actual[..n.max(0) as usize]).trim_end_matches('\0').eq_ignore_ascii_case(name)
+}
+
+// Ближайший к Apple шрифт из установленных: SF Pro, затем Inter, затем системный.
+fn family() -> &'static str {
+    static FAMILY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        ["SF Pro Text", "SF Pro Display", "Inter", "Segoe UI Variable Text"]
+            .into_iter()
+            .find(|name| unsafe { installed(name) })
+            .unwrap_or("Segoe UI")
+    })
+}
+
+unsafe fn font(size: i32, weight: i32) -> HFONT {
+    let face = wide(family());
     CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr())
 }
 
@@ -187,9 +211,9 @@ unsafe fn paint(hwnd: HWND) {
     let old_bmp = SelectObject(dc, bmp);
     std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits, w * h);
 
-    let normal = font("Segoe UI Variable", 13, 500);
-    let bold = font("Segoe UI Variable Display", 13, 650);
-    let small = font("Segoe UI Variable", 11, 600);
+    let normal = font(15, 500);
+    let bold = font(15, 700);
+    let small = font(13, 600);
     let old_font = SelectObject(dc, normal);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, 0x00FFFFFF);
@@ -202,10 +226,10 @@ unsafe fn paint(hwnd: HWND) {
     let mut x = px(14);
     SelectObject(dc, bold);
     let brand_width = measure(dc, "Apple");
-    let apple_width = px(36) + brand_width + px(8);
+    let apple_width = px(40) + brand_width + px(8);
     s.zones[0] = (x, x + apple_width);
-    draw_svg_icon(dc, "apple", x + px(8), (r.bottom - px(20)) / 2, px(20));
-    text(dc, "Apple", RECT { left: x + px(32), right: x + px(32) + brand_width, ..r }, DT_LEFT);
+    draw_svg_icon(dc, "apple", x + px(8), (r.bottom - px(23)) / 2, px(23));
+    text(dc, "Apple", RECT { left: x + px(36), right: x + px(36) + brand_width, ..r }, DT_LEFT);
     x += apple_width;
 
     SelectObject(dc, bold);
@@ -231,18 +255,18 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, &date, RECT { left: x, right: r.right, ..r }, DT_LEFT); RIGHT[0] = x;
 
     for (i, icon_name) in ["control-center", "bluetooth", "search", "wifi", "volume", "focus"].iter().enumerate() {
-        x -= px(38);
-        draw_svg_icon(dc, *icon_name, x + px(4), cy - px(10), px(20));
+        x -= px(42);
+        draw_svg_icon(dc, *icon_name, x + px(9), cy - px(12), px(24));
         RIGHT[i + 1] = x;
     }
 
-    x -= px(42);
+    x -= px(46);
     let pen = CreatePen(PS_SOLID, px(1).max(1), 0x00FFFFFF);
     let old_pen = SelectObject(dc, pen);
     let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, x, cy - px(10), x + px(30), cy + px(10), px(8), px(8));
+    RoundRect(dc, x, cy - px(12), x + px(34), cy + px(12), px(9), px(9));
     SelectObject(dc, small);
-    text(dc, layout(s.target), RECT { left: x, right: x + px(30), ..r }, DT_CENTER); RIGHT[7] = x;
+    text(dc, layout(s.target), RECT { left: x, right: x + px(34), ..r }, DT_CENTER); RIGHT[7] = x;
 
     present(hwnd, dc, bits, &mask, w, h);
 
@@ -368,7 +392,7 @@ unsafe fn click_right(x: i32) {
     let zones = RIGHT;
     if x >= zones[0] { send(&[VK_LWIN, b'N' as u16]); return; }
     for i in 1..8 {
-        if x < zones[i] || x >= zones[i] + px(38) { continue; }
+        if x < zones[i] || x >= zones[i] + px(42) { continue; }
         match i {
             1 => control::toggle(),
             2 => open("ms-settings:bluetooth"),

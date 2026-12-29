@@ -139,8 +139,8 @@ unsafe fn draw_tile(
     canvas.plate(rect(x, y, 194, 70), 18, 0xFFFFFF, 0.10);
     canvas.plate(rect(x + 13, y + 15, 40, 40), 20, 0xFFFFFF, 0.14);
     draw_svg_icon(dc, icon, px(x + 13), px(y + 15), px(40));
-    label(dc, name, bold, rect(x + 64, y + 12, 118, 24), 0x00F5F6F8, DT_LEFT);
-    label(dc, sub, small, rect(x + 64, y + 37, 120, 20), 0x00AEB6C2, DT_LEFT);
+    label(dc, name, bold, rect(x + 62, y + 12, 130, 24), 0x00F5F6F8, DT_LEFT);
+    label(dc, sub, small, rect(x + 62, y + 37, 130, 22), 0x00AEB6C2, DT_LEFT);
 }
 
 unsafe fn draw_slider(
@@ -154,7 +154,7 @@ unsafe fn draw_slider(
     small: HFONT,
 ) {
     canvas.plate(rect(16, y, 424, 82), 20, 0xFFFFFF, 0.10);
-    draw_svg_icon(dc, icon, px(29), px(y + 8), px(26));
+    draw_svg_icon(dc, icon, px(27), px(y + 6), px(30));
     label(dc, name, bold, rect(66, y + 7, 220, 26), 0x00FFFFFF, DT_LEFT);
 
     let value_text = if value < 0.0 {
@@ -196,9 +196,9 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     SetBkMode(dc, TRANSPARENT as i32);
-    let title = font("Segoe UI Variable Display", 22, 600);
-    let bold = font("Segoe UI Variable", 15, 600);
-    let small = font("Segoe UI Variable", 13, 400);
+    let title = font(24, 700);
+    let bold = font(16, 600);
+    let small = font(14, 400);
     let old_font = SelectObject(dc, title);
 
     label(dc, "Пункт управления", title, rect(20, 12, 270, 30), 0x00FFFFFF, DT_LEFT);
@@ -235,7 +235,7 @@ unsafe fn paint(hwnd: HWND) {
 
     for (x, icon) in [(282, "previous"), (336, if media_state.playing { "pause" } else { "play" }), (390, "next")] {
         canvas.plate(rect(x, 544, 42, 42), 21, 0xFFFFFF, 0.18);
-        draw_svg_icon(dc, icon, px(x + 9), px(553), px(24));
+        draw_svg_icon(dc, icon, px(x + 7), px(551), px(28));
     }
 
     BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);

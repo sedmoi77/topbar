@@ -16,3 +16,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Build release
         run: cargo build --release --manifest-path topbar/Cargo.toml
+      - name: Upload TopBar executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: topbar-windows-x64
+          path: topbar/target/release/topbar.exe
+          if-no-files-found: error
+          retention-days: 14

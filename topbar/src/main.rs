@@ -3,6 +3,8 @@
 mod backdrop;
 mod control;
 mod display;
+mod flyout;
+mod sound;
 mod glass;
 mod media;
 mod scroll;
@@ -130,6 +132,8 @@ fn svg_source(name: &'static str) -> Option<&'static [u8]> {
         "next" => include_bytes!("../assets/icons/player-track-next.svg"),
         "monitor" => include_bytes!("../assets/mac/monitor.svg"),
         "monitor-dark" => include_bytes!("../assets/mac/monitor-dark.svg"),
+        "speaker" => include_bytes!("../assets/mac/speaker.svg"),
+        "volume-dark" => include_bytes!("../assets/mac/volume-dark.svg"),
         "sun" => include_bytes!("../assets/mac/sun.svg"),
         _ => return None,
     })
@@ -337,7 +341,14 @@ unsafe fn paint(hwnd: HWND) {
 
     for (i, icon_name) in ["control-center", "bluetooth", "search", "wifi", "volume", "focus"].iter().enumerate() {
         x -= px(42);
-        draw_svg_icon(dc, *icon_name, x + px(9), cy - px(12), px(24));
+        let mut name = *icon_name;
+        if name == "volume" && sound::is_open() {
+            GdiFlush();
+            let buf = std::slice::from_raw_parts_mut(bits, w * h);
+            glass::plate(buf, w, h, (x + px(1), cy - px(15), px(40), px(30)), px(15) as f32, 0xD8F4F6, 0.82);
+            name = "volume-dark";
+        }
+        draw_svg_icon(dc, name, x + px(9), cy - px(12), px(24));
         RIGHT[i + 1] = x;
     }
 
@@ -485,7 +496,10 @@ unsafe fn click_right(x: i32) {
             2 => open("ms-settings:bluetooth"),
             3 => send(&[VK_LWIN, b'S' as u16]),
             4 => open("ms-availablenetworks:"),
-            5 => open("sndvol.exe"),
+            5 => {
+                sound::toggle();
+                PostMessageW(FindWindowW(wide("RustTopBar").as_ptr(), null()), WM_TIMER, 1, 0);
+            }
             6 => open("ms-settings:quiethours"),
             _ => send(&[VK_LWIN, VK_SPACE]),
         }

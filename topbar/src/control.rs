@@ -27,10 +27,10 @@ extern "system" {
 }
 
 // Метод COM-объекта по номеру в таблице
-unsafe fn method(obj: *mut c_void, n: usize) -> *const c_void {
+pub(crate) unsafe fn method(obj: *mut c_void, n: usize) -> *const c_void {
     *(*(obj as *const *const *const c_void)).add(n)
 }
-unsafe fn release(obj: *mut c_void) {
+pub(crate) unsafe fn release(obj: *mut c_void) {
     let f: unsafe extern "system" fn(*mut c_void) -> u32 = transmute_copy(&method(obj, 2));
     f(obj);
 }

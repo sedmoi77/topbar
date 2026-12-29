@@ -1,12 +1,11 @@
 //! Шторка «Дисплей» в стиле macOS и управление яркостью.
-use std::{cell::Cell, mem::zeroed, os::windows::process::CommandExt, process::Command, ptr::{null, null_mut}};
+use std::{cell::Cell, mem::zeroed, os::windows::process::CommandExt, process::Command, ptr::null_mut};
 use windows_sys::Win32::{
-    Devices::Display::*, Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
+    Devices::Display::*, Foundation::*, Graphics::Gdi::*,
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
-use crate::{backdrop, draw_svg_icon, font, glass, present, px, text, wide};
+use crate::{draw_svg_icon, flyout, font, px, text};
 
-const WIDTH: i32 = 420;
 const HEIGHT: i32 = 100;
 const TRACK_X: i32 = 56;
 const TRACK_W: i32 = 308;
@@ -17,7 +16,6 @@ thread_local! {
     static VALUE: Cell<f32> = Cell::new(-1.0); // -1: яркость недоступна
     static DRAG: Cell<bool> = Cell::new(false);
     static LAST_SET: Cell<u64> = Cell::new(0);
-    static LIVE: Cell<bool> = Cell::new(false);
 }
 
 pub fn is_open() -> bool {
@@ -69,64 +67,30 @@ pub unsafe fn set_brightness(hwnd: HWND, value: f32) {
 }
 
 unsafe fn paint(hwnd: HWND) {
-    let Some((bg, w, h)) = backdrop::capture(hwnd, LIVE.with(Cell::get)) else { return; };
-    let style = glass::Style {
-        radius: px(30) as f32,
-        blur: px(10).max(1) as usize,
-        bezel: px(24) as f32,
-        refraction: px(30) as f32,
-        tint: 0x0E1A22,
-        tint_alpha: 0.24,
-    };
-    let mut pixels = vec![0u32; w * h];
-    let mut mask = vec![0u8; w * h];
-    glass::surface(&bg, w, h, (0, 0, w, h), style, &mut pixels, &mut mask);
-
-    let screen = GetDC(hwnd);
-    let dc = CreateCompatibleDC(screen);
-    let Some((bmp, bits)) = backdrop::dib(screen, w as i32, h as i32) else {
-        DeleteDC(dc);
-        ReleaseDC(hwnd, screen);
-        return;
-    };
-    let old_bmp = SelectObject(dc, bmp);
-    std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits, w * h);
-
-    let title = font(18, 700);
-    let old_font = SelectObject(dc, title);
-    SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, 0x00FFFFFF);
-    text(dc, "Дисплей", RECT { left: px(24), top: px(12), right: px(260), bottom: px(42) }, DT_LEFT);
-
-    draw_svg_icon(dc, "sun", px(24), px(59), px(18));
-    draw_svg_icon(dc, "sun", px(374), px(55), px(26));
-
     let value = VALUE.with(Cell::get);
-    if value < 0.0 {
+    let drag = DRAG.with(Cell::get);
+    flyout::render(hwnd, format!("{value}{drag}"), |dc, bits, w, h| unsafe {
+        let title = font(18, 700);
         let small = font(13, 500);
-        SelectObject(dc, small);
-        text(dc, "Включи DDC/CI в меню монитора", RECT { left: px(TRACK_X), top: px(52), right: px(TRACK_X + TRACK_W), bottom: px(84) }, DT_CENTER);
-        SelectObject(dc, title);
+        let old_font = SelectObject(dc, title);
+        text(dc, "Дисплей", RECT { left: px(24), top: px(12), right: px(260), bottom: px(42) }, DT_LEFT);
+        draw_svg_icon(dc, "sun", px(24), px(59), px(18));
+        draw_svg_icon(dc, "sun", px(374), px(55), px(26));
+        if value < 0.0 {
+            SelectObject(dc, small);
+            text(dc, "Включи DDC/CI в меню монитора", RECT { left: px(TRACK_X), top: px(52), right: px(TRACK_X + TRACK_W), bottom: px(84) }, DT_CENTER);
+        } else {
+            let filled = (TRACK_W as f32 * value) as i32;
+            flyout::bar(bits, w, h, (TRACK_X, 65, TRACK_W, 6), 0xFFFFFF, 0.18);
+            flyout::bar(bits, w, h, (TRACK_X, 65, filled.max(6), 6), 0xFFFFFF, 0.95);
+            // Прозрачный бегунок-капсула: сквозь него видно полосу.
+            let (kw, kh) = if drag { (52, 34) } else { (44, 28) };
+            flyout::bar(bits, w, h, (TRACK_X + filled - kw / 2, 68 - kh / 2, kw, kh), 0xFFFFFF, 0.14);
+        }
+        SelectObject(dc, old_font);
+        DeleteObject(title);
         DeleteObject(small);
-    } else {
-        GdiFlush();
-        let buf = std::slice::from_raw_parts_mut(bits, w * h);
-        let filled = (TRACK_W as f32 * value) as i32;
-        glass::plate(buf, w, h, (px(TRACK_X), px(65), px(TRACK_W), px(6)), px(3) as f32, 0xFFFFFF, 0.18);
-        glass::plate(buf, w, h, (px(TRACK_X), px(65), px(filled), px(6)), px(3) as f32, 0xFFFFFF, 0.95);
-        // Прозрачный бегунок-капсула: сквозь него видно полосу.
-        let knob = if DRAG.with(Cell::get) { (52, 34) } else { (44, 28) };
-        let x = TRACK_X + filled - knob.0 / 2;
-        glass::plate(buf, w, h, (px(x), px(68 - knob.1 / 2), px(knob.0), px(knob.1)), px(knob.1) as f32, 0xFFFFFF, 0.14);
-    }
-
-    present(hwnd, dc, bits, &mask, w, h);
-    SelectObject(dc, old_font);
-    SelectObject(dc, old_bmp);
-    DeleteObject(title);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    ReleaseDC(hwnd, screen);
+    });
 }
 
 unsafe fn slide(hwnd: HWND, x: i32, finish: bool) {
@@ -161,8 +125,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_DESTROY => {
             WINDOW.with(|c| c.set(null_mut()));
             DRAG.with(|d| d.set(false));
-            let bar = FindWindowW(wide("RustTopBar").as_ptr(), null());
-            PostMessageW(bar, WM_TIMER, 1, 0); // убрать подсветку значка
+            flyout::closed(hwnd);
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
@@ -175,26 +138,9 @@ pub unsafe fn toggle() {
         DestroyWindow(open);
         return;
     }
-    let class = wide("RustDisplayPanel");
-    let instance = GetModuleHandleW(null());
-    let mut wc: WNDCLASSW = zeroed();
-    wc.lpfnWndProc = Some(proc);
-    wc.hInstance = instance;
-    wc.lpszClassName = class.as_ptr();
-    wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-    RegisterClassW(&wc);
-
-    let hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
-        class.as_ptr(), class.as_ptr(), WS_POPUP,
-        GetSystemMetrics(SM_CXSCREEN) - px(WIDTH + 12), px(crate::HEIGHT + 8), px(WIDTH), px(HEIGHT),
-        null_mut(), null_mut(), instance, null(),
-    );
+    let hwnd = flyout::create("RustDisplayPanel", proc, HEIGHT);
     WINDOW.with(|c| c.set(hwnd));
-    LIVE.with(|l| l.set(backdrop::exclude(hwnd)));
     VALUE.with(|c| c.set(brightness(hwnd)));
     paint(hwnd);
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    SetTimer(hwnd, 1, 100, None);
+    flyout::show(hwnd);
 }

@@ -295,7 +295,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     let (x, y) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
     match msg {
         WM_PAINT => paint(hwnd),
-        WM_ERASEBKGND => 1,
+        WM_ERASEBKGND => { return 1; },
         WM_LBUTTONDOWN => click(hwnd, x, y),
         WM_MOUSEMOVE => if DRAG != 0 { slide(x) },
         WM_LBUTTONUP => {

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Tahoe Smooth Scroll",
+  "version": "1.0.0",
+  "description": "Natural, eased scrolling for Chromium browsers.",
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "smooth-scroll.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "permissions": []
+}

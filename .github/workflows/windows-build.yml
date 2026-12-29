@@ -23,20 +23,13 @@ jobs:
           path: topbar/target/release/topbar.exe
           if-no-files-found: error
           retention-days: 14
-
-  smooth-scroll:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Build Smooth Scroll
-        run: cargo build --release --manifest-path smooth-scroll/Cargo.toml
-      - name: Upload Smooth Scroll executable
+      - name: Package browser smooth scrolling extension
+        shell: pwsh
+        run: Compress-Archive -Path browser-smooth-scroll\* -DestinationPath browser-smooth-scroll-windows.zip -Force
+      - name: Upload browser extension
         uses: actions/upload-artifact@v4
         with:
-          name: smooth-scroll-windows-x64
-          path: smooth-scroll/target/release/smooth-scroll.exe
+          name: browser-smooth-scroll
+          path: browser-smooth-scroll-windows.zip
           if-no-files-found: error
           retention-days: 14

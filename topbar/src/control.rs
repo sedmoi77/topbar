@@ -47,9 +47,9 @@ unsafe fn enable_acrylic(hwnd: HWND) -> bool {
         hwnd, 33, &corner as *const _ as *const _, std::mem::size_of::<i32>() as u32
     );
 
-    let margins = DwmMargins { left: -1, right: -1, top: -1, bottom: -1 };
-    let frame_ok = DwmExtendFrameIntoClientArea(hwnd, &margins) == 0;
-    dark_ok && backdrop_ok && frame_ok
+    let margins = DwmMargins { left: 0, right: 0, top: 0, bottom: 0 };
+    let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    dark_ok && backdrop_ok
 }
 
 // Метод COM-объекта по номеру в таблице
@@ -131,68 +131,9 @@ unsafe fn outline(dc: HDC, r: RECT, radius: i32, color: u32) {
 }
 
 unsafe fn glass_card(dc: HDC, r: RECT, radius: i32) {
-    // Per-pixel premultiplied-alpha surface: the DWM acrylic backdrop remains
-    // visible through the card instead of being covered by an opaque GDI brush.
-    let width = r.right - r.left;
-    let height = r.bottom - r.top;
-    if width <= 0 || height <= 0 { return; }
-
-    let mut info: BITMAPINFO = zeroed();
-    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    let mut bits: *mut std::ffi::c_void = null_mut();
-    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if bitmap.is_null() || bits.is_null() {
-        if !bitmap.is_null() { DeleteObject(bitmap); }
-        return;
-    }
-
-    let source = CreateCompatibleDC(dc);
-    if source.is_null() {
-        DeleteObject(bitmap);
-        return;
-    }
-    let old = SelectObject(source, bitmap);
-    let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize);
-    let corner = px(radius).min(width.min(height) / 2) as f32;
-
-    for y in 0..height {
-        for x in 0..width {
-            let cx = if (x as f32) < corner { corner } else if (x as f32) > width as f32 - corner { width as f32 - corner } else { x as f32 };
-            let cy = if (y as f32) < corner { corner } else if (y as f32) > height as f32 - corner { height as f32 - corner } else { y as f32 };
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let coverage = (corner + 0.65 - distance).clamp(0.0, 1.0);
-
-            let edge = y < px(1) || x < px(1) || x >= width - px(1) || y >= height - px(1);
-            let shine = if y < px(2) { 34.0 } else { 0.0 };
-            let alpha = ((if edge { 118.0 } else { 62.0 + shine }) * coverage).round() as u8;
-            let shade = if y < height / 2 { 236u16 } else { 190u16 };
-            let i = ((y * width + x) * 4) as usize;
-            // Cool graphite glass, premultiplied BGRA for AlphaBlend.
-            pixels[i] = (shade * alpha as u16 / 255) as u8;
-            pixels[i + 1] = ((shade + 4).min(255) * alpha as u16 / 255) as u8;
-            pixels[i + 2] = ((shade + 10).min(255) * alpha as u16 / 255) as u8;
-            pixels[i + 3] = alpha;
-        }
-    }
-
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: 255,
-        AlphaFormat: AC_SRC_ALPHA as u8,
-    };
-    AlphaBlend(dc, r.left, r.top, width, height, source, 0, 0, width, height, blend);
-    SelectObject(source, old);
-    DeleteObject(bitmap);
-    DeleteDC(source);
+    // Solid Tahoe-inspired surface: no acrylic, blur, or translucent glass.
+    round(dc, r, radius, 0x002B303A);
+    outline(dc, r, radius, 0x00434A56);
 }
 
 unsafe fn label(dc: HDC, s: &str, f: HFONT, r: RECT, color: u32, flags: u32) {
@@ -212,11 +153,11 @@ unsafe fn draw_tile(
     small: HFONT,
 ) {
     glass_card(dc, rect(x, y, 194, 70), 14);
-    round(dc, rect(x + 13, y + 15, 40, 40), 12, 0x004B5662);
-    outline(dc, rect(x + 13, y + 15, 40, 40), 12, 0x008A9AAA);
+    round(dc, rect(x + 13, y + 15, 40, 40), 12, 0x0039404C);
+    outline(dc, rect(x + 13, y + 15, 40, 40), 12, 0x004B5563);
     draw_svg_icon(dc, icon, px(x + 13), px(y + 15), px(40));
-    label(dc, name, bold, rect(x + 64, y + 12, 118, 24), 0x00FFFFFF, DT_LEFT);
-    label(dc, sub, small, rect(x + 64, y + 37, 120, 20), 0x00D0CCC5, DT_LEFT);
+    label(dc, name, bold, rect(x + 64, y + 12, 118, 24), 0x00F5F6F8, DT_LEFT);
+    label(dc, sub, small, rect(x + 64, y + 37, 120, 20), 0x00AEB6C2, DT_LEFT);
 }
 
 unsafe fn draw_slider(
@@ -239,11 +180,11 @@ unsafe fn draw_slider(
     };
     label(dc, &value_text, small, rect(340, y + 8, 62, 24), 0x00D0CCC5, DT_RIGHT);
 
-    round(dc, rect(28, y + 48, 374, 13), 7, 0x00615D57);
+    round(dc, rect(28, y + 48, 374, 13), 7, 0x00464D59);
     if value >= 0.0 {
         let filled = (374.0 * value.clamp(0.0, 1.0)) as i32;
         if filled > 0 {
-            round(dc, rect(28, y + 48, filled, 13), 7, 0x00E5E1DA);
+            round(dc, rect(28, y + 48, filled, 13), 7, 0x00D8DEE8);
         }
     }
 }
@@ -254,12 +195,7 @@ unsafe fn paint(hwnd: HWND) {
     let mut all: RECT = zeroed();
     GetClientRect(hwnd, &mut all);
 
-    if !ACRYLIC {
-        round(dc, all, 0, 0x00252B33);
-    } else {
-        glass_card(dc, all, 28);
-        outline(dc, all, 28, 0x007F8D9C);
-    }
+    round(dc, all, 0, 0x001C2028);
 
     SetBkMode(dc, TRANSPARENT as i32);
     let title = font("Segoe UI Variable Display", 22, 600);
@@ -296,7 +232,7 @@ unsafe fn paint(hwnd: HWND) {
         media_state.artist.chars().take(38).collect()
     };
     label(dc, &track, bold, rect(30, 536, 240, 25), 0x00FFFFFF, DT_LEFT | DT_END_ELLIPSIS);
-    label(dc, &artist, small, rect(30, 562, 240, 22), 0x00C8D0D8, DT_LEFT | DT_END_ELLIPSIS);
+    label(dc, &artist, small, rect(30, 562, 240, 22), 0x00AEB6C2, DT_LEFT | DT_END_ELLIPSIS);
 
     for (x, icon) in [(282, "previous"), (336, if media_state.playing { "pause" } else { "play" }), (390, "next")] {
         round(dc, rect(x, 544, 42, 42), 14, 0x004B5662);
@@ -397,7 +333,7 @@ pub unsafe fn toggle() {
         null_mut(), null_mut(), instance, null(),
     );
 
-    ACRYLIC = enable_acrylic(WINDOW);
+    ACRYLIC = false;
     media::start();
 
     VOLUME = volume(None);

@@ -134,6 +134,22 @@ fn svg_source(name: &'static str) -> Option<&'static [u8]> {
         "monitor-dark" => include_bytes!("../assets/mac/monitor-dark.svg"),
         "speaker" => include_bytes!("../assets/mac/speaker.svg"),
         "volume-dark" => include_bytes!("../assets/mac/volume-dark.svg"),
+        "wifi-blue" => include_bytes!("../assets/mac/wifi-blue.svg"),
+        "bluetooth-blue" => include_bytes!("../assets/mac/bluetooth-blue.svg"),
+        "share-blue" => include_bytes!("../assets/mac/share-blue.svg"),
+        "moon-purple" => include_bytes!("../assets/mac/moon-purple.svg"),
+        "control-dark" => include_bytes!("../assets/mac/control-dark.svg"),
+        "overview" => include_bytes!("../assets/mac/overview.svg"),
+        "windows" => include_bytes!("../assets/mac/windows.svg"),
+        "theme" => include_bytes!("../assets/mac/theme.svg"),
+        "calculator" => include_bytes!("../assets/mac/calculator.svg"),
+        "timer" => include_bytes!("../assets/mac/timer.svg"),
+        "camera" => include_bytes!("../assets/mac/camera.svg"),
+        "chevron" => include_bytes!("../assets/mac/chevron.svg"),
+        "mac-play" => include_bytes!("../assets/mac/play.svg"),
+        "mac-pause" => include_bytes!("../assets/mac/pause.svg"),
+        "mac-next" => include_bytes!("../assets/mac/next.svg"),
+        "mac-prev" => include_bytes!("../assets/mac/prev.svg"),
         "sun" => include_bytes!("../assets/mac/sun.svg"),
         _ => return None,
     })
@@ -264,7 +280,6 @@ unsafe fn paint(hwnd: HWND) {
     let (mx, my) = (px(6).max(0) as usize, px(2).max(0) as usize);
     let style = glass::Style {
         radius: h as f32,
-        blur: px(5).max(1) as usize,
         bezel: px(12) as f32,
         refraction: px(14) as f32,
         tint: 0x10141C,
@@ -272,7 +287,8 @@ unsafe fn paint(hwnd: HWND) {
     };
     let mut pixels = vec![0u32; w * h];
     let mut mask = vec![0u8; w * h];
-    glass::surface(&bg, w, h, (mx, my, w.saturating_sub(2 * mx), h.saturating_sub(2 * my)), style, &mut pixels, &mut mask);
+    let soft = glass::blur(&bg, w, h, px(5).max(1) as usize);
+    glass::surface(&soft, w, h, (mx, my, w.saturating_sub(2 * mx), h.saturating_sub(2 * my)), style, &mut pixels, &mut mask);
     BACKDROP.with(|c| *c.borrow_mut() = bg);
 
     let screen = GetDC(hwnd);
@@ -347,6 +363,12 @@ unsafe fn paint(hwnd: HWND) {
             let buf = std::slice::from_raw_parts_mut(bits, w * h);
             glass::plate(buf, w, h, (x + px(1), cy - px(15), px(40), px(30)), px(15) as f32, 0xD8F4F6, 0.82);
             name = "volume-dark";
+        }
+        if name == "control-center" && control::is_open() {
+            GdiFlush();
+            let buf = std::slice::from_raw_parts_mut(bits, w * h);
+            glass::plate(buf, w, h, (x + px(1), cy - px(15), px(40), px(30)), px(15) as f32, 0xD8F4F6, 0.82);
+            name = "control-dark";
         }
         draw_svg_icon(dc, name, x + px(9), cy - px(12), px(24));
         RIGHT[i + 1] = x;
@@ -492,7 +514,10 @@ unsafe fn click_right(x: i32) {
     for i in 1..8 {
         if x < zones[i] || x >= zones[i] + px(42) { continue; }
         match i {
-            1 => control::toggle(),
+            1 => {
+                control::toggle();
+                PostMessageW(FindWindowW(wide("RustTopBar").as_ptr(), null()), WM_TIMER, 1, 0);
+            }
             2 => open("ms-settings:bluetooth"),
             3 => send(&[VK_LWIN, b'S' as u16]),
             4 => open("ms-availablenetworks:"),

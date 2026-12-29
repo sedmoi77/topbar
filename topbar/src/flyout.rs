@@ -59,7 +59,6 @@ pub unsafe fn render(hwnd: HWND, key: String, draw: impl FnOnce(HDC, *mut u32, u
 
     let style = glass::Style {
         radius: px(30) as f32,
-        blur: px(10).max(1) as usize,
         bezel: px(24) as f32,
         refraction: px(30) as f32,
         tint: 0x0E1A22,
@@ -67,7 +66,8 @@ pub unsafe fn render(hwnd: HWND, key: String, draw: impl FnOnce(HDC, *mut u32, u
     };
     let mut pixels = vec![0u32; w * h];
     let mut mask = vec![0u8; w * h];
-    glass::surface(&bg, w, h, (0, 0, w, h), style, &mut pixels, &mut mask);
+    let soft = glass::blur(&bg, w, h, px(10).max(1) as usize);
+    glass::surface(&soft, w, h, (0, 0, w, h), style, &mut pixels, &mut mask);
     STATE.with(|s| {
         if let Some(v) = s.borrow_mut().get_mut(&(hwnd as isize)) {
             v.1 = bg;

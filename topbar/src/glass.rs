@@ -4,7 +4,6 @@
 #[derive(Clone, Copy)]
 pub struct Style {
     pub radius: f32,     // скругление
-    pub blur: usize,     // радиус размытия
     pub bezel: f32,      // ширина "линзы" у края
     pub refraction: f32, // сила преломления
     pub tint: u32,       // цвет тонировки 0xRRGGBB
@@ -66,7 +65,7 @@ fn blur_pass(src: &[u32], w: usize, h: usize, r: usize) -> Vec<u32> {
     out
 }
 
-fn blur(src: &[u32], w: usize, h: usize, r: usize) -> Vec<u32> {
+pub fn blur(src: &[u32], w: usize, h: usize, r: usize) -> Vec<u32> {
     let mut out = src.to_vec();
     for _ in 0..2 {
         out = blur_pass(&out, w, h, r);
@@ -102,11 +101,10 @@ fn rim_light(depth: f32, nx: f32, ny: f32) -> f32 {
 /// Стеклянная поверхность (область x, y, w, h внутри фона bw * bh).
 /// Пишет пиксели в `out` и покрытие (альфу формы) в `mask`.
 pub fn surface(
-    bg: &[u32], bw: usize, bh: usize,
+    soft: &[u32], bw: usize, bh: usize,
     (x, y, w, h): (usize, usize, usize, usize),
     style: Style, out: &mut [u32], mask: &mut [u8],
 ) {
-    let soft = blur(bg, bw, bh, style.blur);
     for py in y..(y + h).min(bh) {
         for px in x..(x + w).min(bw) {
             let (d, nx, ny) = sdf((px - x) as f32 + 0.5, (py - y) as f32 + 0.5, w as f32, h as f32, style.radius);
@@ -122,7 +120,7 @@ pub fn surface(
             let mut c = [0.0; 3];
             for (i, k) in [1.12f32, 1.0, 0.88].iter().enumerate() {
                 let (sx, sy) = (px as f32 - nx * shift * k, py as f32 - ny * shift * k);
-                c[i] = sample(&soft, bw, bh, sx, sy)[i];
+                c[i] = sample(soft, bw, bh, sx, sy)[i];
             }
 
             let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];

@@ -1,8 +1,8 @@
-use std::{mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
+use std::{ffi::c_void, mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
     Devices::Display::*, Foundation::*, Graphics::{Dwm::*, Gdi::*},
-    System::Com::*, System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    System::Com::*,
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
 use crate::{draw_svg_icon, font, media, open, px, send, text, wide};
@@ -15,6 +15,20 @@ static mut ACRYLIC: bool = false;
 
 const PANEL_WIDTH: i32 = 456;
 const PANEL_HEIGHT: i32 = 632;
+
+#[repr(C)]
+struct DwmMargins {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: HWND, attribute: u32, value: *const c_void, size: u32) -> i32;
+    fn DwmExtendFrameIntoClientArea(hwnd: HWND, margins: *const DwmMargins) -> i32;
+}
 
 // Native Windows 11 system backdrop: transient-window acrylic.
 // DWM renders the blurred desktop behind this non-layered popup.
@@ -33,12 +47,7 @@ unsafe fn enable_acrylic(hwnd: HWND) -> bool {
         hwnd, 33, &corner as *const _ as *const _, std::mem::size_of::<i32>() as u32
     );
 
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
+    let margins = DwmMargins { left: -1, right: -1, top: -1, bottom: -1 };
     let frame_ok = DwmExtendFrameIntoClientArea(hwnd, &margins) == 0;
     dark_ok && backdrop_ok && frame_ok
 }

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod control;
+mod media;
 use std::{cell::RefCell, collections::HashMap, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 
 thread_local! {

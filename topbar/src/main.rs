@@ -201,7 +201,7 @@ unsafe fn paint(hwnd: HWND) {
 
     for (i, icon_name) in ["control-center", "bluetooth", "search", "wifi", "volume", "focus"].iter().enumerate() {
         x -= px(38);
-        draw_svg_icon(dc, icon_name, x + px(4), cy - px(10), px(20));
+        draw_svg_icon(dc, *icon_name, x + px(4), cy - px(10), px(20));
         RIGHT[i + 1] = x;
     }
 

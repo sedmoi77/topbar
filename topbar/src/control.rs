@@ -1,11 +1,11 @@
 use std::{cell::{Cell, RefCell}, ffi::c_void, mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
-    Devices::Display::*, Foundation::*, Graphics::Gdi::*,
+    Foundation::*, Graphics::Gdi::*,
     System::{Com::*, LibraryLoader::GetModuleHandleW},
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
-use crate::{backdrop, draw_svg_icon, font, glass, media, open, px, send, text, wide};
+use crate::{backdrop, display, draw_svg_icon, font, glass, media, open, px, send, text, wide};
 
 thread_local! {
     static BACKDROP: RefCell<Vec<u32>> = RefCell::new(Vec::new());
@@ -59,25 +59,6 @@ unsafe fn volume(set: Option<f32>) -> f32 {
     }
     release(en);
     level
-}
-
-// Яркость монитора по DDC/CI
-unsafe fn brightness(set: Option<f32>) -> f32 {
-    let monitor = MonitorFromWindow(WINDOW, MONITOR_DEFAULTTOPRIMARY);
-    let mut m: PHYSICAL_MONITOR = zeroed();
-    if GetPhysicalMonitorsFromHMONITOR(monitor, 1, &mut m) == 0 { return -1.0; }
-    let handle = m.hPhysicalMonitor;
-    let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
-    let mut result = -1.0;
-    if GetMonitorBrightness(handle, &mut min, &mut cur, &mut max) != 0 && max > min {
-        result = cur.saturating_sub(min) as f32 / (max - min) as f32;
-        if let Some(v) = set {
-            SetMonitorBrightness(handle, min + ((max - min) as f32 * v) as u32);
-            result = v;
-        }
-    }
-    DestroyPhysicalMonitor(handle);
-    result
 }
 
 unsafe fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
@@ -300,7 +281,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_LBUTTONDOWN => click(hwnd, x, y),
         WM_MOUSEMOVE => if DRAG != 0 { slide(x) },
         WM_LBUTTONUP => {
-            if DRAG == 1 && BRIGHT >= 0.0 { brightness(Some(BRIGHT)); }
+            if DRAG == 1 && BRIGHT >= 0.0 { display::set_brightness(WINDOW, BRIGHT); }
             DRAG = 0;
             ReleaseCapture();
         }
@@ -343,7 +324,7 @@ pub unsafe fn toggle() {
     LIVE.with(|l| l.set(backdrop::exclude(WINDOW)));
 
     VOLUME = volume(None);
-    BRIGHT = brightness(None);
+    BRIGHT = display::brightness(WINDOW);
     SetTimer(WINDOW, 1, 1000, None);
     SetTimer(WINDOW, 2, 100, None);
     ShowWindow(WINDOW, SW_SHOW);

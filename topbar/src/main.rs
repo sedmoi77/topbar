@@ -2,6 +2,7 @@
 
 mod backdrop;
 mod control;
+mod display;
 mod glass;
 mod media;
 mod scroll;
@@ -127,6 +128,9 @@ fn svg_source(name: &'static str) -> Option<&'static [u8]> {
         "play" => include_bytes!("../assets/icons/player-play.svg"),
         "pause" => include_bytes!("../assets/icons/player-pause.svg"),
         "next" => include_bytes!("../assets/icons/player-track-next.svg"),
+        "monitor" => include_bytes!("../assets/mac/monitor.svg"),
+        "monitor-dark" => include_bytes!("../assets/mac/monitor-dark.svg"),
+        "sun" => include_bytes!("../assets/mac/sun.svg"),
         _ => return None,
     })
 }
@@ -320,6 +324,17 @@ unsafe fn paint(hwnd: HWND) {
     let mut x = r.right - px(20) - measure(dc, &date);
     text(dc, &date, RECT { left: x, right: r.right, ..r }, DT_LEFT); RIGHT[0] = x;
 
+    // Значок «Дисплей» рядом с часами; при открытой шторке подсвечен капсулой.
+    x -= px(52);
+    let open = display::is_open();
+    if open {
+        GdiFlush();
+        let buf = std::slice::from_raw_parts_mut(bits, w * h);
+        glass::plate(buf, w, h, (x, cy - px(15), px(44), px(30)), px(15) as f32, 0xD8F4F6, 0.82);
+    }
+    draw_svg_icon(dc, if open { "monitor-dark" } else { "monitor" }, x + px(10), cy - px(12), px(24));
+    RIGHT[8] = x;
+
     for (i, icon_name) in ["control-center", "bluetooth", "search", "wifi", "volume", "focus"].iter().enumerate() {
         x -= px(42);
         draw_svg_icon(dc, *icon_name, x + px(9), cy - px(12), px(24));
@@ -448,7 +463,7 @@ unsafe fn open_menu(hwnd: HWND, index: usize) {
     }
 }
 
-static mut RIGHT: [i32; 8] = [0; 8];
+static mut RIGHT: [i32; 9] = [0; 9];
 
 unsafe fn open(what: &str) {
     let (op, file) = (wide("open"), wide(what));
@@ -458,6 +473,11 @@ unsafe fn open(what: &str) {
 unsafe fn click_right(x: i32) {
     let zones = RIGHT;
     if x >= zones[0] { send(&[VK_LWIN, b'N' as u16]); return; }
+    if x >= zones[8] && x < zones[8] + px(46) {
+        display::toggle();
+        PostMessageW(FindWindowW(wide("RustTopBar").as_ptr(), null()), WM_TIMER, 1, 0);
+        return;
+    }
     for i in 1..8 {
         if x < zones[i] || x >= zones[i] + px(42) { continue; }
         match i {

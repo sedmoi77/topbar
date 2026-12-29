@@ -1,11 +1,11 @@
-use std::{ffi::c_void, mem::{transmute_copy, zeroed}, ptr::{null, null_mut}};
+use std::{mem::zeroed, ptr::{null, null_mut}};
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
-    Devices::Display::*, Foundation::*, Graphics::Gdi::*,
+    Devices::Display::*, Foundation::*, Graphics::{Dwm::*, Gdi::*},
     System::Com::*, System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
     UI::Input::KeyboardAndMouse::*, UI::WindowsAndMessaging::*,
 };
-use crate::{draw_svg_icon, font, open, px, send, text, wide};
+use crate::{draw_svg_icon, font, media, open, px, send, text, wide};
 
 static mut WINDOW: HWND = null_mut();
 static mut VOLUME: f32 = 0.0;
@@ -13,56 +13,34 @@ static mut BRIGHT: f32 = -1.0; // -1: монитор не поддерживае
 static mut DRAG: u8 = 0;
 static mut ACRYLIC: bool = false;
 
-const PANEL_WIDTH: i32 = 432;
-const PANEL_HEIGHT: i32 = 614;
+const PANEL_WIDTH: i32 = 456;
+const PANEL_HEIGHT: i32 = 632;
 
-// SetWindowCompositionAttribute — необязательный системный API Windows.
-// Если он недоступен, панель использует спокойный тёмный фон без размытия.
-#[repr(C)]
-struct AccentPolicy {
-    state: u32,
-    flags: u32,
-    gradient_color: u32,
-    animation_id: u32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttributeData {
-    attribute: i32,
-    data: *mut c_void,
-    size: usize,
-}
-
+// Native Windows 11 system backdrop: transient-window acrylic.
+// DWM renders the blurred desktop behind this non-layered popup.
 unsafe fn enable_acrylic(hwnd: HWND) -> bool {
-    let user32 = GetModuleHandleW(wide("user32.dll").as_ptr());
-    if user32.is_null() {
-        return false;
-    }
+    let dark: i32 = 1;
+    let backdrop: i32 = 4; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+    let corner: i32 = 2;   // DWMWCP_ROUND
 
-    let entry = GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr());
-    let Some(entry) = entry else {
-        return false;
+    let dark_ok = DwmSetWindowAttribute(
+        hwnd, 20, &dark as *const _ as *const _, std::mem::size_of::<i32>() as u32
+    ) == 0;
+    let backdrop_ok = DwmSetWindowAttribute(
+        hwnd, 38, &backdrop as *const _ as *const _, std::mem::size_of::<i32>() as u32
+    ) == 0;
+    let _ = DwmSetWindowAttribute(
+        hwnd, 33, &corner as *const _ as *const _, std::mem::size_of::<i32>() as u32
+    );
+
+    let margins = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
     };
-
-    let set_attribute: unsafe extern "system" fn(
-        HWND,
-        *mut WindowCompositionAttributeData,
-    ) -> BOOL = transmute_copy(&entry);
-
-    let mut policy = AccentPolicy {
-        state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
-        flags: 0,
-        // Полупрозрачный графитовый оттенок без синего цветового акцента.
-        gradient_color: 0xD91D1D1D,
-        animation_id: 0,
-    };
-    let mut data = WindowCompositionAttributeData {
-        attribute: 19, // WCA_ACCENT_POLICY
-        data: &mut policy as *mut _ as *mut c_void,
-        size: std::mem::size_of::<AccentPolicy>(),
-    };
-
-    set_attribute(hwnd, &mut data) != 0
+    let frame_ok = DwmExtendFrameIntoClientArea(hwnd, &margins) == 0;
+    dark_ok && backdrop_ok && frame_ok
 }
 
 // Метод COM-объекта по номеру в таблице
@@ -145,8 +123,8 @@ unsafe fn outline(dc: HDC, r: RECT, radius: i32, color: u32) {
 
 unsafe fn glass_card(dc: HDC, r: RECT, radius: i32) {
     // Матовые графитовые карточки с тонким светлым краем.
-    round(dc, r, radius, 0x00413F3C);
-    outline(dc, r, radius, 0x00716D67);
+    round(dc, r, radius, 0x00363D46);
+    outline(dc, r, radius, 0x006F7D8C);
 }
 
 unsafe fn label(dc: HDC, s: &str, f: HFONT, r: RECT, color: u32, flags: u32) {
@@ -166,8 +144,8 @@ unsafe fn draw_tile(
     small: HFONT,
 ) {
     glass_card(dc, rect(x, y, 194, 70), 14);
-    round(dc, rect(x + 13, y + 15, 40, 40), 12, 0x005A5650);
-    outline(dc, rect(x + 13, y + 15, 40, 40), 12, 0x00817B72);
+    round(dc, rect(x + 13, y + 15, 40, 40), 12, 0x004B5662);
+    outline(dc, rect(x + 13, y + 15, 40, 40), 12, 0x008A9AAA);
     draw_svg_icon(dc, icon, px(x + 13), px(y + 15), px(40));
     label(dc, name, bold, rect(x + 64, y + 12, 118, 24), 0x00FFFFFF, DT_LEFT);
     label(dc, sub, small, rect(x + 64, y + 37, 120, 20), 0x00D0CCC5, DT_LEFT);
@@ -209,7 +187,7 @@ unsafe fn paint(hwnd: HWND) {
     GetClientRect(hwnd, &mut all);
 
     if !ACRYLIC {
-        round(dc, all, 0, 0x00272522);
+        round(dc, all, 0, 0x00252B33);
     }
 
     SetBkMode(dc, TRANSPARENT as i32);
@@ -231,14 +209,28 @@ unsafe fn paint(hwnd: HWND) {
     draw_slider(dc, 310, "brightness", "Яркость", BRIGHT, bold, small);
     draw_slider(dc, 404, "volume", "Звук", VOLUME, bold, small);
 
-    glass_card(dc, rect(16, 498, 400, 100), 15);
-    label(dc, "Медиа", bold, rect(30, 515, 150, 24), 0x00FFFFFF, DT_LEFT);
-    label(dc, "Управление воспроизведением", small, rect(30, 541, 170, 34), 0x00D0CCC5, DT_LEFT);
+    let media_state = media::snapshot();
+    glass_card(dc, rect(16, 498, 424, 118), 18);
+    label(dc, "Сейчас играет", bold, rect(30, 508, 180, 23), 0x00FFFFFF, DT_LEFT);
 
-    for (x, icon) in [(208, "previous"), (268, "play"), (328, "next")] {
-        round(dc, rect(x, 526, 44, 44), 14, 0x005A5650);
-        outline(dc, rect(x, 526, 44, 44), 14, 0x00817B72);
-        draw_svg_icon(dc, icon, px(x + 10), px(536), px(24));
+    let track = if media_state.title.is_empty() {
+        "Нет активного воспроизведения".to_string()
+    } else {
+        media_state.title.chars().take(34).collect()
+    };
+    let artist = if media_state.artist.is_empty() {
+        if media_state.source.is_empty() { "Запусти музыку в приложении".to_string() }
+        else { media_state.source.chars().take(38).collect() }
+    } else {
+        media_state.artist.chars().take(38).collect()
+    };
+    label(dc, &track, bold, rect(30, 536, 240, 25), 0x00FFFFFF, DT_LEFT | DT_END_ELLIPSIS);
+    label(dc, &artist, small, rect(30, 562, 240, 22), 0x00C8D0D8, DT_LEFT | DT_END_ELLIPSIS);
+
+    for (x, icon) in [(286, "previous"), (344, if media_state.playing { "pause" } else { "play" }), (402, "next")] {
+        round(dc, rect(x, 544, 42, 42), 14, 0x004B5662);
+        outline(dc, rect(x, 544, 42, 42), 14, 0x008A9AAA);
+        draw_svg_icon(dc, icon, px(x + 9), px(553), px(24));
     }
 
     for f in [title, bold, small] {
@@ -281,10 +273,10 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
     } else if (228..298).contains(&y) {
         if x < 216 { send(&[VK_LWIN, VK_TAB]); }
         else { send(&[VK_LWIN, b'K' as u16]); }
-    } else if (498..598).contains(&y) {
-        if (208..252).contains(&x) { send(&[VK_MEDIA_PREV_TRACK]); }
-        else if (268..312).contains(&x) { send(&[VK_MEDIA_PLAY_PAUSE]); }
-        else if (328..372).contains(&x) { send(&[VK_MEDIA_NEXT_TRACK]); }
+    } else if (498..616).contains(&y) {
+        if (286..328).contains(&x) { send(&[VK_MEDIA_PREV_TRACK]); }
+        else if (344..386).contains(&x) { send(&[VK_MEDIA_PLAY_PAUSE]); }
+        else if (402..444).contains(&x) { send(&[VK_MEDIA_NEXT_TRACK]); }
     }
 }
 
@@ -313,6 +305,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 
 pub unsafe fn toggle() {
     if !WINDOW.is_null() { DestroyWindow(WINDOW); return; }
+    media::start();
     CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
     let class = wide("RustControlCenter");
     let instance = GetModuleHandleW(null());
@@ -333,6 +326,7 @@ pub unsafe fn toggle() {
     );
 
     ACRYLIC = enable_acrylic(WINDOW);
+    media::start();
     SetWindowRgn(WINDOW, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(36), px(36)), 0);
 
     VOLUME = volume(None);

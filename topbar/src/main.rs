@@ -1,10 +1,11 @@
 #![windows_subsystem = "windows"]
 
 mod control;
-use std::{mem::{size_of, zeroed}, ptr::{null, null_mut}};
+use std::{cell::RefCell, collections::HashMap, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 
 thread_local! {
-    static APPLE_SVG_TREE: std::cell::OnceCell<Option<resvg::usvg::Tree>> = const { std::cell::OnceCell::new() };
+    static SVG_CACHE: RefCell<HashMap<&'static str, Option<resvg::usvg::Tree>>> =
+        RefCell::new(HashMap::new());
 }
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
@@ -47,34 +48,94 @@ unsafe fn text(dc: HDC, s: &str, mut r: RECT, flags: u32) {
     DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 }
 
-// Рендерим готовый SVG-логотип Apple в текущем DPI, без растягивания маленькой картинки.
-unsafe fn draw_apple(dc: HDC, x: i32, y: i32, side: i32) {
-    APPLE_SVG_TREE.with(|cache| {
-        let tree = cache.get_or_init(|| {
-            let options = resvg::usvg::Options::default();
-            resvg::usvg::Tree::from_data(include_bytes!("../assets/apple.svg"), &options).ok()
-        });
-        let Some(tree) = tree.as_ref() else { return; };
+// Все значки интерфейса — векторные SVG из одного набора Tabler Outline.
+// Они растеризуются в нужном DPI и композируются через AlphaBlend, сохраняя сглаживание.
+fn svg_source(name: &'static str) -> Option<&'static [u8]> {
+    Some(match name {
+        "apple" => include_bytes!("../assets/apple.svg"),
+        "control-center" => include_bytes!("../assets/icons/adjustments.svg"),
+        "bluetooth" => include_bytes!("../assets/icons/bluetooth.svg"),
+        "search" => include_bytes!("../assets/icons/search.svg"),
+        "wifi" => include_bytes!("../assets/icons/wifi-high.svg"),
+        "volume" => include_bytes!("../assets/icons/volume-2.svg"),
+        "focus" => include_bytes!("../assets/icons/moon-stars.svg"),
+        "share" => include_bytes!("../assets/icons/share-network.svg"),
+        "grid" => include_bytes!("../assets/icons/squares-four.svg"),
+        "display" => include_bytes!("../assets/icons/monitor.svg"),
+        "brightness" => include_bytes!("../assets/icons/sun.svg"),
+        "previous" => include_bytes!("../assets/icons/player-track-prev.svg"),
+        "play" => include_bytes!("../assets/icons/player-play.svg"),
+        "next" => include_bytes!("../assets/icons/player-track-next.svg"),
+        _ => return None,
+    })
+}
 
-        let size = side.max(1) as u32;
-        let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(size, size) else { return; };
+unsafe fn draw_svg_icon(dc: HDC, name: &'static str, x: i32, y: i32, side: i32) {
+    if side <= 0 { return; }
+
+    let Some(pixmap) = SVG_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let tree = cache.entry(name).or_insert_with(|| {
+            let bytes = svg_source(name)?;
+            resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()
+        });
+        let tree = tree.as_ref()?;
+
+        let size = side as u32;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
         let svg_size = tree.size();
         let transform = resvg::tiny_skia::Transform::from_scale(
             size as f32 / svg_size.width(),
             size as f32 / svg_size.height(),
         );
         resvg::render(tree, transform, &mut pixmap.as_mut());
+        Some(pixmap)
+    }) else { return; };
 
-        // Пиксели SVG белые с прозрачностью; сохраняем сглаживание краёв.
-        for (index, pixel) in pixmap.data().chunks_exact(4).enumerate() {
-            let alpha = pixel[3] as u32;
-            if alpha == 0 { continue; }
-            let color = alpha | (alpha << 8) | (alpha << 16);
-            let dx = (index as u32 % size) as i32;
-            let dy = (index as u32 / size) as i32;
-            unsafe { SetPixelV(dc, x + dx, y + dy, color); }
-        }
-    });
+    let width = pixmap.width() as i32;
+    let height = pixmap.height() as i32;
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bitmap.is_null() || bits.is_null() {
+        if !bitmap.is_null() { DeleteObject(bitmap); }
+        return;
+    }
+
+    let source_dc = CreateCompatibleDC(dc);
+    if source_dc.is_null() {
+        DeleteObject(bitmap);
+        return;
+    }
+    let old_bitmap = SelectObject(source_dc, bitmap);
+
+    // tiny-skia хранит premultiplied RGBA; DIB Windows ожидает premultiplied BGRA.
+    let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize);
+    for (src_pixel, dst_pixel) in pixmap.data().chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        dst_pixel[0] = src_pixel[2];
+        dst_pixel[1] = src_pixel[1];
+        dst_pixel[2] = src_pixel[0];
+        dst_pixel[3] = src_pixel[3];
+    }
+
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    AlphaBlend(dc, x, y, width, height, source_dc, 0, 0, width, height, blend);
+
+    SelectObject(source_dc, old_bitmap);
+    DeleteObject(bitmap);
+    DeleteDC(source_dc);
 }
 
 unsafe fn font(name: &str, size: i32, weight: i32) -> HFONT {
@@ -101,7 +162,6 @@ unsafe fn paint(hwnd: HWND) {
     let normal = font("Inter", 16, 500);
     let bold = font("Inter", 16, 700);
     let small = font("Inter", 13, 700);
-    let icons = font("Segoe Fluent Icons", 18, 400);
     let old_font = SelectObject(dc, normal);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, 0x00FFFFFF);
@@ -114,7 +174,7 @@ unsafe fn paint(hwnd: HWND) {
     let mut x = px(10);
     let apple_width = px(36);
     s.zones[0] = (x, x + apple_width);
-    draw_apple(dc, x + px(8), (r.bottom - px(20)) / 2, px(20));
+    draw_svg_icon(dc, "apple", x + px(8), (r.bottom - px(20)) / 2, px(20));
     x += apple_width;
 
     SelectObject(dc, bold);
@@ -139,10 +199,10 @@ unsafe fn paint(hwnd: HWND) {
     let mut x = r.right - px(16) - measure(dc, &date);
     text(dc, &date, RECT { left: x, right: r.right, ..r }, DT_LEFT); RIGHT[0] = x;
 
-    SelectObject(dc, icons);
-    for glyph in ["\u{E9E9}", "\u{E702}", "\u{E721}", "\u{E701}", "\u{E767}", "\u{E708}"] {
+    for (i, icon_name) in ["control-center", "bluetooth", "search", "wifi", "volume", "focus"].iter().enumerate() {
         x -= px(38);
-        text(dc, glyph, RECT { left: x, right: x + px(28), ..r }, DT_CENTER); RIGHT[1 + ["\u{E9E9}", "\u{E702}", "\u{E721}", "\u{E701}", "\u{E767}", "\u{E708}"].iter().position(|g| *g == glyph).unwrap()] = x;
+        draw_svg_icon(dc, icon_name, x + px(4), cy - px(10), px(20));
+        RIGHT[i + 1] = x;
     }
 
     x -= px(42);
@@ -159,7 +219,7 @@ unsafe fn paint(hwnd: HWND) {
     SelectObject(dc, old_brush);
     SelectObject(dc, old_font);
     SelectObject(dc, old_bmp);
-    for f in [normal, bold, small, icons] { DeleteObject(f); }
+    for f in [normal, bold, small] { DeleteObject(f); }
     DeleteObject(pen);
     DeleteObject(bmp);
     DeleteDC(dc);

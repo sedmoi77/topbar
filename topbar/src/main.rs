@@ -2,6 +2,10 @@
 
 mod control;
 use std::{mem::{size_of, zeroed}, ptr::{null, null_mut}};
+
+thread_local! {
+    static APPLE_SVG_TREE: std::cell::OnceCell<Option<resvg::usvg::Tree>> = const { std::cell::OnceCell::new() };
+}
 use windows_sys::Win32::{
     Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
     System::SystemInformation::*,
@@ -43,6 +47,36 @@ unsafe fn text(dc: HDC, s: &str, mut r: RECT, flags: u32) {
     DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 }
 
+// Рендерим готовый SVG-логотип Apple в текущем DPI, без растягивания маленькой картинки.
+unsafe fn draw_apple(dc: HDC, x: i32, y: i32, side: i32) {
+    APPLE_SVG_TREE.with(|cache| {
+        let tree = cache.get_or_init(|| {
+            let options = resvg::usvg::Options::default();
+            resvg::usvg::Tree::from_data(include_bytes!("../assets/apple.svg"), &options).ok()
+        });
+        let Some(tree) = tree.as_ref() else { return; };
+
+        let size = side.max(1) as u32;
+        let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(size, size) else { return; };
+        let svg_size = tree.size();
+        let transform = resvg::tiny_skia::Transform::from_scale(
+            size as f32 / svg_size.width(),
+            size as f32 / svg_size.height(),
+        );
+        resvg::render(tree, transform, &mut pixmap.as_mut());
+
+        // Пиксели SVG белые с прозрачностью; сохраняем сглаживание краёв.
+        for (index, pixel) in pixmap.data().chunks_exact(4).enumerate() {
+            let alpha = pixel[3] as u32;
+            if alpha == 0 { continue; }
+            let color = alpha | (alpha << 8) | (alpha << 16);
+            let dx = (index as u32 % size) as i32;
+            let dy = (index as u32 / size) as i32;
+            SetPixelV(dc, x + dx, y + dy, color);
+        }
+    });
+}
+
 unsafe fn font(name: &str, size: i32, weight: i32) -> HFONT {
     let face = wide(name);
     CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr())
@@ -75,20 +109,25 @@ unsafe fn paint(hwnd: HWND) {
 
     let app = s.title.rsplit(|c| c == '-' || c == '–' || c == '—').next().unwrap_or("").trim();
     let app: String = if app.is_empty() { "Проводник".into() } else { app.chars().take(24).collect() };
-    let labels = ["\u{2318}", "Файл", "Правка", "Вид", "Окно", "Справка"];
+    // Apple — первая кнопка меню; логотип загружается из готового SVG-файла.
+    let labels = ["Файл", "Правка", "Вид", "Окно", "Справка"];
     let mut x = px(10);
+    let apple_width = px(36);
+    s.zones[0] = (x, x + apple_width);
+    draw_apple(dc, x + px(8), (r.bottom - px(20)) / 2, px(20));
+    x += apple_width;
+
+    SelectObject(dc, bold);
+    let app_width = measure(dc, &app) + px(24);
+    text(dc, &app, RECT { left: x, right: x + app_width, ..r }, DT_CENTER);
+    x += app_width;
+    SelectObject(dc, normal);
+
     for (i, label) in labels.iter().enumerate() {
         let width = measure(dc, label) + px(24);
-        s.zones[i] = (x, x + width);
+        s.zones[i + 1] = (x, x + width);
         text(dc, label, RECT { left: x, right: x + width, ..r }, DT_CENTER);
         x += width;
-        if i == 0 {
-            SelectObject(dc, bold);
-            let width = measure(dc, &app) + px(24);
-            text(dc, &app, RECT { left: x, right: x + width, ..r }, DT_CENTER);
-            x += width;
-            SelectObject(dc, normal);
-        }
     }
 
     let mut t: SYSTEMTIME = zeroed();

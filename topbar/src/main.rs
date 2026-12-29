@@ -7,6 +7,7 @@ mod flyout;
 mod sound;
 mod stage;
 mod glass;
+mod mac;
 mod media;
 mod scroll;
 use std::{cell::RefCell, collections::HashMap, mem::{size_of, zeroed}, ptr::{null, null_mut}};
@@ -33,7 +34,7 @@ const TILES: [(i32, i32, i32, i32); 6] = [(0, 0, 1, 2), (1, 0, 1, 2), (0, 0, 1, 
 
 // Ctrl + Alt + клавиша. Первые шесть соответствуют TILES.
 unsafe fn register_hotkeys(hwnd: HWND) {
-    let keys = [VK_LEFT, VK_RIGHT, b'U' as u16, b'I' as u16, b'J' as u16, b'K' as u16, b'S' as u16, b'M' as u16, VK_UP, VK_DOWN];
+    let keys = [VK_LEFT, VK_RIGHT, b'U' as u16, b'I' as u16, b'J' as u16, b'K' as u16, b'S' as u16, b'M' as u16, VK_UP, VK_DOWN, b'R' as u16];
     for (id, key) in keys.iter().enumerate() {
         RegisterHotKey(hwnd, id as i32, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, *key as u32);
     }
@@ -46,6 +47,7 @@ unsafe fn hotkey(id: usize) {
         6 => stage::toggle(),
         7 => send(&[VK_LWIN, VK_TAB]),
         8 => if stage::is_app_window(front) { ShowWindow(front, SW_MAXIMIZE); },
+        10 => mac::toggle(),
         _ => if stage::is_app_window(front) { ShowWindow(front, SW_RESTORE); },
     }
 }
@@ -495,7 +497,7 @@ unsafe fn open_menu(hwnd: HWND, index: usize) {
             "Левая половина\tCtrl+Alt+←", "Правая половина\tCtrl+Alt+→",
             "Верхняя левая четверть\tCtrl+Alt+U", "Верхняя правая четверть\tCtrl+Alt+I",
             "Нижняя левая четверть\tCtrl+Alt+J", "Нижняя правая четверть\tCtrl+Alt+K",
-            "Менеджер сцен\tCtrl+Alt+S", "Mission Control\tCtrl+Alt+M"],
+            "Менеджер сцен\tCtrl+Alt+S", "Mission Control\tCtrl+Alt+M", "Стиль Mac: вкл/выкл\tCtrl+Alt+R"],
         _ => &["Справка"],
     };
     let target = state().target;
@@ -525,7 +527,8 @@ unsafe fn open_menu(hwnd: HWND, index: usize) {
             0..=2 => { ShowWindow(target, [SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE][n]); }
             3..=8 => stage::tile(target, TILES[n - 3]),
             9 => stage::toggle(),
-            _ => send(&[VK_LWIN, VK_TAB]),
+            10 => send(&[VK_LWIN, VK_TAB]),
+            _ => mac::toggle(),
         },
         _ => send(&[VK_F1]),
     }
@@ -598,6 +601,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         WM_DISPLAYCHANGE => dock(hwnd),
         WM_DESTROY => {
             stage::disable();
+            mac::disable();
             SHAppBarMessage(ABM_REMOVE, &mut appbar(hwnd));
             PostQuitMessage(0);
         }
@@ -633,6 +637,7 @@ fn main() {
         SetTimer(hwnd, 1, 1000, None);
         SetTimer(hwnd, 2, 100, None);
         register_hotkeys(hwnd);
+        mac::toggle();
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

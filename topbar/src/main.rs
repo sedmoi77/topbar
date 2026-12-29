@@ -161,9 +161,9 @@ unsafe fn paint(hwnd: HWND) {
     let old_bmp = SelectObject(dc, bmp);
     FillRect(dc, &r, GetStockObject(BLACK_BRUSH));
 
-    let normal = font("Inter", 16, 500);
-    let bold = font("Inter", 16, 700);
-    let small = font("Inter", 13, 700);
+    let normal = font("Segoe UI Variable", 13, 500);
+    let bold = font("Segoe UI Variable Display", 13, 650);
+    let small = font("Segoe UI Variable", 11, 600);
     let old_font = SelectObject(dc, normal);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, 0x00FFFFFF);
